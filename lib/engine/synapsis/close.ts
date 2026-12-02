@@ -1,10 +1,22 @@
 import { SynapsisOrderError } from './core'
 import { and, eq } from 'drizzle-orm'
 import { db } from '@/lib/db'
-import { synapsisLearning, synapsisOutcomes, synapsisOutputs } from '@/lib/db/schema'
+import {
+  synapsisLearning,
+  synapsisOutcomes,
+  synapsisOutputs,
+  synapsisProblems,
+} from '@/lib/db/schema'
 import { stageId, StageContext, requireStage, sealStage } from './core'
+import { deriveCloseStatus, type Claim, type PremiseCheck } from '@/lib/contract'
 
 export interface OutcomeInput extends StageContext {
+  /** Result of the frame's cheapest test. Absent reads as not tested. */
+  premiseCheck?: PremiseCheck
+  /** Labelled claims the outcome rests on. Absent reads as none observed. */
+  claims?: Claim[]
+  unknowns?: string[]
+  blockedBy?: string
   outputId: string
   actuals: Record<string, number>
   evaluations?: Record<string, unknown>
@@ -48,8 +60,33 @@ export async function recordOutcome(input: OutcomeInput) {
 
   const outcomeId = stageId('OUTC')
 
+  // Problems framed before the contract carry no premise, so an untested
+  // premise is only a gap when the problem actually has one.
+  const framed = await db
+    .select({ premise: synapsisProblems.premise })
+    .from(synapsisProblems)
+    .where(
+      and(
+        eq(synapsisProblems.problemId, input.problemId),
+        eq(synapsisProblems.userId, input.userId),
+      ),
+    )
+    .limit(1)
+
+  const close = deriveCloseStatus({
+    verdict: input.outcomeScore === 'met' ? 'PASS' : 'FAIL',
+    blockedBy: input.blockedBy ?? null,
+    premiseCheck: input.premiseCheck ?? null,
+    claims: input.claims ?? [],
+    unknowns: input.unknowns ?? [],
+    hasFrame: Boolean(framed[0]?.premise),
+  })
+
   await db.insert(synapsisOutcomes).values({
     outcomeId,
+    closeStatus: close.status,
+    claims: input.claims ?? [],
+    unknowns: input.unknowns ?? [],
     userId: input.userId,
     outputId: input.outputId,
     actuals: input.actuals,
@@ -72,9 +109,11 @@ export async function recordOutcome(input: OutcomeInput) {
     converged: input.converged,
     iterationCount: input.iterationCount ?? 1,
     guardrailViolations: input.guardrailViolations ?? [],
+    closeStatus: close.status,
+    closeReason: close.reason,
   })
 
-  return { outcomeId, sentinelEntryId: entry.id }
+  return { outcomeId, closeStatus: close.status, sentinelEntryId: entry.id }
 }
 
 // ---------------------------------------------------------------------------

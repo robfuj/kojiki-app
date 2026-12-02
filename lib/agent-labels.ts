@@ -60,7 +60,7 @@ export const VALIDATION_LABELS: Record<ValidationResult, string> = {
 
 /** What the third verdict means — it is the one users most often misread. */
 export const LEARNING_EXPLANATION =
-  'A miss that produced a reusable lesson. It is not a pass, but unlike a plain failure it still earns a partial node in the OKR tree.'
+  'A miss that produced a reusable insight. It is not a pass, but unlike a plain failure it still earns a partial node in the OKR tree.'
 
 export const TASK_STATUS_LABELS: Record<string, string> = {
   proposed: 'Proposed',

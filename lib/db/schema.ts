@@ -219,6 +219,8 @@ export const subAgentTasks = pgTable('sub_agent_tasks', {
   status: text('status').notNull().default('proposed'),
   resultSummary: text('resultSummary'),
   result: jsonb('result'),
+  frame: jsonb('frame'),
+  closeStatus: text('closeStatus'),
   progress: integer('progress').notNull().default(0),
 
   // KAIZEN — Plan. The head defines what "done" means before the sub-agent runs,
@@ -672,6 +674,8 @@ export const synapsisProblems = pgTable('synapsis_problems', {
   assumptions: jsonb('assumptions').notNull().default([]),
   constraints: jsonb('constraints').notNull().default([]),
   unknowns: jsonb('unknowns').notNull().default([]),
+  premise: text('premise'),
+  cheapestTest: text('cheapestTest'),
   createdAt: timestamp('createdAt').notNull().defaultNow(),
 })
 
@@ -739,6 +743,9 @@ export const synapsisOutcomes = pgTable('synapsis_outcomes', {
   iterationCount: integer('iterationCount'),
   guardrailViolations: jsonb('guardrailViolations').notNull().default([]),
   deviationAnalysis: text('deviationAnalysis'),
+  closeStatus: text('closeStatus'),
+  claims: jsonb('claims').notNull().default([]),
+  unknowns: jsonb('unknowns').notNull().default([]),
   confidence: text('confidence'),
   kaizenIteration: integer('kaizenIteration'),
   createdAt: timestamp('createdAt').notNull().defaultNow(),

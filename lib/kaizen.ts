@@ -323,7 +323,7 @@ export async function persistCheck(input: PersistCheckInput) {
  * row already records it, and filling this table with undifferentiated failures
  * would bury the cases that actually change behaviour.
  *
- * The row is sealed separately from the check so the lesson outlives the task:
+ * The row is sealed separately from the check so the insight outlives the task:
  * a task can be retried or pruned, but what it taught the department should not
  * disappear with it.
  */

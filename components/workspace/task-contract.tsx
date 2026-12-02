@@ -1,0 +1,99 @@
+import type { Claim, PremiseCheck, TaskFrame } from '@/lib/contract'
+import { cn } from '@/lib/utils'
+
+const HEADING = 'text-sm font-medium text-muted-foreground'
+const CODE = 'rounded border border-border px-1.5 py-0.5 font-mono text-sm'
+
+function ItemList({ title, items }: { title: string; items: string[] }) {
+  if (items.length === 0) return null
+  return (
+    <div className="mt-2.5">
+      <p className={HEADING}>{title}</p>
+      <ul className="mt-1 flex list-disc flex-col gap-1 pl-5 text-sm leading-relaxed text-foreground">
+        {items.map((item) => (
+          <li key={item}>{item}</li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+export function TaskFrameSection({ frame }: { frame: TaskFrame }) {
+  const rows = [
+    { term: 'Objective as read', value: frame.objectiveAsRead },
+    { term: 'Premise', value: frame.premise },
+    { term: 'Cheapest test of the premise', value: frame.cheapestTest },
+  ]
+
+  return (
+    <section className="border-t border-border pt-4">
+      <p className={HEADING}>Frame · fixed before the work</p>
+      <dl className="mt-2 flex flex-col gap-2.5 text-sm leading-relaxed">
+        {rows.map((row) => (
+          <div key={row.term}>
+            <dt className="text-muted-foreground">{row.term}</dt>
+            <dd className="text-foreground">{row.value}</dd>
+          </div>
+        ))}
+      </dl>
+      <ItemList title="Unknowns at the start" items={frame.unknowns} />
+      <ItemList title="Assumptions" items={frame.assumptions} />
+    </section>
+  )
+}
+
+export function TaskCloseSection({
+  status,
+  reason,
+  premiseCheck,
+  claims,
+  unknowns,
+}: {
+  status: string | null
+  reason: string | null
+  premiseCheck: PremiseCheck | null
+  claims: Claim[]
+  unknowns: string[]
+}) {
+  if (!status && !premiseCheck && claims.length === 0 && unknowns.length === 0) return null
+
+  return (
+    <div className="mt-4 flex flex-col gap-2.5">
+      {status && (
+        <p className="flex flex-wrap items-baseline gap-2 text-sm leading-relaxed text-foreground">
+          <span className={cn(CODE, status !== 'CLOSED_COMPLETE' && 'text-seal')}>{status}</span>
+          {reason}
+        </p>
+      )}
+
+      {premiseCheck && (
+        <p className="flex flex-wrap items-baseline gap-2 text-sm leading-relaxed text-foreground">
+          <span className="text-muted-foreground">Premise test</span>
+          <span className={cn(CODE, premiseCheck.state !== 'HELD' && 'text-seal')}>
+            {premiseCheck.state}
+          </span>
+          {premiseCheck.finding}
+        </p>
+      )}
+
+      {claims.length > 0 && (
+        <div>
+          <p className={HEADING}>Claims</p>
+          <ul className="mt-1 flex flex-col gap-2">
+            {claims.map((claim) => (
+              <li key={claim.statement} className="text-sm leading-relaxed text-foreground">
+                <span className={cn(CODE, 'mr-2', claim.label !== 'OBSERVED' && 'text-seal')}>
+                  {claim.label}
+                </span>
+                {claim.statement}
+                <span className="block text-muted-foreground">Basis: {claim.basis}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      <ItemList title="Still unknown" items={unknowns} />
+    </div>
+  )
+}

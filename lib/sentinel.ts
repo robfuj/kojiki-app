@@ -72,7 +72,7 @@ export type SentinelEntryType =
   // HANDOFFS — an obligation between agents, sealed at send and at closure.
   | 'handoff_sent'
   | 'handoff_closed'
-  // KAIZEN — a classified learning case, sealed so the lesson cannot be restated.
+  // KAIZEN — a classified learning case, sealed so the insight cannot be restated.
   | 'learning_captured'
   // SYNAPSIS — one seal per stage of the reasoning loop. Sealing each stage is
   // what makes the chain auditable: a reader can see that a conclusion was
