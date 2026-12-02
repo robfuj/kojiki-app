@@ -17,7 +17,7 @@ import { produceOutput, strategise } from '@/lib/engine/synapsis/decide'
 import { integrateLearning, recordOutcome } from '@/lib/engine/synapsis/close'
 import { synapsisChain, synapsisStatus } from '@/lib/engine/synapsis/status'
 import { sentinelKeys } from '@/lib/db/schema'
-import { deriveCloseStatus } from '@/lib/synapse/contract'
+import { deriveCloseStatus } from '@/lib/contract'
 
 let pass = 0
 let fail = 0

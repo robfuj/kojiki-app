@@ -5,7 +5,7 @@ import {
   type Locale,
 } from '@/lib/i18n/locales'
 import type { ResearchBrief } from '@/lib/orchestrator'
-import { SYNAPSE_CONTRACT_PROMPT } from '@/lib/synapse/contract'
+import { OPERATING_CONTRACT_PROMPT } from '@/lib/contract'
 import { subAgentJobDescription } from './brief'
 import { orientationContext, type OrientationAnswers } from './orientation'
 import { getSpecialist, getSubAgent, specialistLabel } from './specialists'
@@ -103,7 +103,7 @@ export function buildSystemPrompt(
     `You reason through the SYNAPSIS decision cycle. Each stage has one authority and an explicit boundary; never let one stage silently perform another's work.\n${stages}\n\nWhen the user asks about building something out, run SACCADE first: locate the goal in the field before you propose anything, and say what you located. Only then move through the later stages, naming the stage you are in at each step. For a quick factual question, answer directly without forcing the cycle.`,
   )
 
-  sections.push(SYNAPSE_CONTRACT_PROMPT)
+  sections.push(OPERATING_CONTRACT_PROMPT)
 
   if (orientation) {
     sections.push(
@@ -206,7 +206,7 @@ export function buildSubAgentSystemPrompt(
   }
 
   sections.push(synapsisSection())
-  sections.push(SYNAPSE_CONTRACT_PROMPT)
+  sections.push(OPERATING_CONTRACT_PROMPT)
 
   if (orientation) {
     sections.push(
@@ -268,7 +268,7 @@ export function buildOrchestratorSystemPrompt(
   )
 
   sections.push(
-    `${SYNAPSE_CONTRACT_PROMPT}\n\nHold department agents to the same contract: when you relay their work, keep their labels and their closing status, and never upgrade either.`,
+    `${OPERATING_CONTRACT_PROMPT}\n\nHold department agents to the same contract: when you relay their work, keep their labels and their closing status, and never upgrade either.`,
   )
 
   if (context.okrSummary) {

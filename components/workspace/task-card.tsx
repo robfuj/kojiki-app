@@ -30,8 +30,8 @@ import {
 } from 'lucide-react'
 import { useState } from 'react'
 import { ActionButton, EscalationForm, ModelApproval } from '@/components/workspace/task-card-parts'
-import { TaskCloseSection, TaskFrameSection } from '@/components/workspace/task-synapse'
-import { parseFrame, type Claim, type PremiseCheck } from '@/lib/synapse/contract'
+import { TaskCloseSection, TaskFrameSection } from '@/components/workspace/task-contract'
+import { parseFrame, type Claim, type PremiseCheck } from '@/lib/contract'
 
 /**
  * One sub-agent task, rendered as the Kaizen cycle it actually went through.
@@ -69,8 +69,8 @@ const VERDICT_ICON: Record<ValidationResult, typeof CheckCircle2> = {
 
 const VERDICT_EXPLANATION: Record<ValidationResult, string> = {
   PASS: 'Every weighted criterion met, and no guardrail breached.',
-  LEARNING: 'A target was missed, but the attempt produced a lesson worth carrying forward.',
-  FAIL: 'A target was missed with no reusable lesson, or a guardrail was breached.',
+  LEARNING: 'A target was missed, but the attempt produced an insight worth carrying forward.',
+  FAIL: 'A target was missed with no reusable insight, or a guardrail was breached.',
 }
 
 type NextAction = 'run' | 'check' | 'accept'
@@ -448,11 +448,11 @@ export function TaskCard({ task, onChanged, onTalkToSubAgent }: TaskCardProps) {
           </section>
         )}
 
-        {/* ACT — the lesson, when the attempt produced one. */}
+        {/* ACT — the insight, when the attempt produced one. */}
         {learningCase && (
           <section className="border-t border-border pt-4">
             <p className="text-sm font-medium text-muted-foreground">
-            Lesson · saved for reuse
+            Insight · saved for reuse
           </p>
           <p className="mt-2 text-sm leading-relaxed text-foreground">
               {learningCase}

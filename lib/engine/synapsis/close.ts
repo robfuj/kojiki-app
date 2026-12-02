@@ -8,7 +8,7 @@ import {
   synapsisProblems,
 } from '@/lib/db/schema'
 import { stageId, StageContext, requireStage, sealStage } from './core'
-import { deriveCloseStatus, type Claim, type PremiseCheck } from '@/lib/synapse/contract'
+import { deriveCloseStatus, type Claim, type PremiseCheck } from '@/lib/contract'
 
 export interface OutcomeInput extends StageContext {
   /** Result of the frame's cheapest test. Absent reads as not tested. */

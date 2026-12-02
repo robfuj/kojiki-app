@@ -1,13 +1,12 @@
 import { z } from 'zod'
 
 /**
- * The Synapse operating contract, as Kojiki applies it.
+ * The Kojiki operating contract.
  *
- * The full text is vendored at synapse/contract/SYNAPSE-OPERATING-CONTRACT.md.
- * The Synapse runtime itself needs a Linux host, so only the contract carries
- * over: the frame (§2), evidence labels (§4) and the closing report (§7).
+ * The full text is at docs/operating-contract.md. Three parts of it are applied
+ * in code: the frame (§2), evidence labels (§4) and the closing report (§7).
  */
-export const SYNAPSE_CONTRACT_VERSION = 'v1.20'
+export const OPERATING_CONTRACT_VERSION = 'v1.20'
 
 export const frameSchema = z
   .object({
@@ -130,7 +129,7 @@ export function deriveCloseStatus(input: {
 }
 
 /** The contract as chat agents carry it. */
-export const SYNAPSE_CONTRACT_PROMPT = `You work under the Synapse operating contract (${SYNAPSE_CONTRACT_VERSION}).
+export const OPERATING_CONTRACT_PROMPT = `You work under the Kojiki operating contract (${OPERATING_CONTRACT_VERSION}).
 
 Frame. For a new objective, show the user the frame before any other work: the objective as you read it and the premise it rests on; the cheapest test that could show the premise wrong, and what it found; the unknowns you begin with; the assumptions you will proceed on. Ask only what would substantially change the work. A quick factual question needs no frame.
 
@@ -152,7 +151,7 @@ export function taskContractPrompt(frame: TaskFrame | null): string[] {
     )
   }
   lines.push(
-    `Operating contract (Synapse ${SYNAPSE_CONTRACT_VERSION}):`,
+    `Operating contract (${OPERATING_CONTRACT_VERSION}):`,
     frame
       ? '- Run the cheapest test of the premise first and report it in premiseCheck. Report NOT_RUN if you could not run it; never report HELD for a test you did not run.'
       : '',

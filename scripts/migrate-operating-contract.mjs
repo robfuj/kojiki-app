@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /**
- * Adds the Synapse operating-contract columns: the frame on problems and tasks,
+ * Adds the operating-contract columns: the frame on problems and tasks,
  * and the closing status and labelled claims on outcomes and tasks.
  * Idempotent — safe to run repeatedly.
  *
- * Run with: pnpm db:migrate-synapse-contract
+ * Run with: pnpm db:migrate-operating-contract
  */
 import { readFileSync } from 'node:fs'
 import pg from 'pg'
@@ -55,7 +55,7 @@ try {
   for (const step of STEPS) {
     await client.query(step)
   }
-  console.log('synapse-contract migration complete')
+  console.log('operating-contract migration complete')
 } finally {
   await client.end()
 }

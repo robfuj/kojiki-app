@@ -1,4 +1,4 @@
-import type { Claim, PremiseCheck, TaskFrame } from '@/lib/synapse/contract'
+import type { Claim, PremiseCheck, TaskFrame } from '@/lib/contract'
 import { cn } from '@/lib/utils'
 
 const HEADING = 'text-sm font-medium text-muted-foreground'

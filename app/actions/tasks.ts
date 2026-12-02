@@ -9,7 +9,7 @@ import {
   taskContractPrompt,
   type Claim,
   type PremiseCheck,
-} from '@/lib/synapse/contract'
+} from '@/lib/contract'
 import { and, asc, desc, eq } from 'drizzle-orm'
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
@@ -781,7 +781,7 @@ export async function runTask(input: { taskId: string }): Promise<TaskRow> {
  *
  * Mechanical, not judgemental: the verdict follows from the comparison and from
  * whether a learning case was produced. A guardrail breach fails outright; a miss
- * with a reusable lesson is LEARNING rather than FAIL.
+ * with a reusable insight is LEARNING rather than FAIL.
  */
 export async function checkTask(input: {
   taskId: string
@@ -1003,7 +1003,7 @@ export async function escalateTask(input: {
  * Reabsorption — the head folds a checked result back into the OKR tree.
  *
  * Gated on the Kaizen verdict: a PASS proposes a complete node, a LEARNING
- * proposes a partial one carrying the lesson, and a FAIL proposes nothing. A task
+ * proposes a partial one carrying the insight, and a FAIL proposes nothing. A task
  * held by an open governance gate cannot be reabsorbed at all, which is what stops
  * an agent from banking work whose authority is still under review.
  */
