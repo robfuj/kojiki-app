@@ -5,7 +5,8 @@ import { parseSaccadeProblem } from '@/lib/schemas/governance'
 import { stageId, StageContext, requireStage, sealStage } from './core'
 import { strategise } from './decide'
 
-export interface FrameInput extends StageContext {
+// No `problemId`: the framing carries it, and it may be repaired on the way in.
+export interface FrameInput extends Omit<StageContext, 'problemId'> {
   /**
    * The SACCADE framing. Parsed with id repair, because models routinely emit a
    * near-miss problem id and rejecting outright would discard an otherwise sound
@@ -13,6 +14,10 @@ export interface FrameInput extends StageContext {
    */
   framing: unknown
   context?: Record<string, unknown>
+  /** What must be true for the work to be worth doing. */
+  premise: string
+  /** The cheapest test that could show the premise wrong. */
+  cheapestTest: string
   assumptions?: string[]
   unknowns?: string[]
 }
@@ -28,6 +33,15 @@ export interface FrameInput extends StageContext {
 export async function frameProblem(input: FrameInput) {
   const parsed = parseSaccadeProblem(input.framing)
   if (!parsed.ok) throw new Error(`Invalid framing: ${parsed.error}`)
+
+  // A frame without a premise and a way to test it is a goal restated, and the
+  // close stage could never report whether the premise held.
+  // Read defensively: agents call this with untyped input.
+  const premise = typeof input.premise === 'string' ? input.premise.trim() : ''
+  const cheapestTest = typeof input.cheapestTest === 'string' ? input.cheapestTest.trim() : ''
+  if (!premise || !cheapestTest) {
+    throw new Error('A frame needs a premise and the cheapest test that could show it wrong')
+  }
 
   const { problem } = parsed
   const problemId = problem.problemId
@@ -65,10 +79,14 @@ export async function frameProblem(input: FrameInput) {
     assumptions: input.assumptions ?? [],
     constraints: problem.constraints,
     unknowns: input.unknowns ?? [],
+    premise,
+    cheapestTest,
   })
 
-  const entry = await sealStage('frame', input, problem.title, problemId, {
+  const entry = await sealStage('frame', { ...input, problemId }, problem.title, problemId, {
     goal: problem.title,
+    premise,
+    cheapestTest,
     owner: problem.owner,
     departments: problem.departments,
     successCriteria: problem.successCriteria,
