@@ -1,6 +1,15 @@
 'use server'
 
 import { generateText } from 'ai'
+import {
+  closeReportFields,
+  deriveCloseStatus,
+  frameSchema,
+  parseFrame,
+  taskContractPrompt,
+  type Claim,
+  type PremiseCheck,
+} from '@/lib/synapse/contract'
 import { and, asc, desc, eq } from 'drizzle-orm'
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
@@ -144,6 +153,7 @@ const assignmentSchema = z.object({
       instruction: z
         .string()
         .describe('What the department head wants back, in its own words'),
+      frame: frameSchema,
       successCriteria: z
         .array(criterionSchema)
         .min(1)
@@ -269,6 +279,7 @@ export async function assignSubAgents(input: {
       'Rules:',
       '- Dispatch only the sub-agents this sub-goal actually needs. One to three is normal; do not dispatch the whole roster.',
       '- Each task title is short and imperative.',
+      '- Each task carries a frame: the objective as you read it, the premise it rests on, the cheapest test that could show that premise wrong, and the unknowns and assumptions you start with. State what you do not know as unknown; do not present an assumption as a fact.',
       '- Success criteria are measurable and fixed now, before the work starts. Prefer quantities a reviewer could check over vague quality claims.',
       '- Weights express relative importance; they need not sum to anything in particular.',
       '- Add a guardrail only where there is a real constraint worth failing the attempt over, such as budget, latency, or compliance exposure.',
@@ -361,6 +372,7 @@ export async function assignSubAgents(input: {
       payload: {
         taskId,
         brief,
+        frame: assignment.frame,
         successCriteria: criteria,
         guardrails,
         measurementWindowDays: assignment.measurementWindowDays ?? null,
@@ -381,6 +393,7 @@ export async function assignSubAgents(input: {
         title: assignment.title.trim(),
         brief,
         skills: sub.skills,
+        frame: assignment.frame,
         // A task with a proposed model waits for the user. One without — because no
         // catalog was reachable — goes straight to dispatched and runs on the free
         // tier, which costs nothing and needs no key.
@@ -418,7 +431,12 @@ export async function assignSubAgents(input: {
         instruction: assignment.instruction,
         objectiveId: objective.id,
         subAgentKey: sub.key,
+        objectiveAsRead: assignment.frame.objectiveAsRead,
       },
+      premise: assignment.frame.premise,
+      cheapestTest: assignment.frame.cheapestTest,
+      assumptions: assignment.frame.assumptions,
+      unknowns: assignment.frame.unknowns,
       constraints: guardrails.map((guardrail) => JSON.stringify(guardrail)),
     })
     await recordCausalNode({
@@ -554,6 +572,7 @@ const reportSchema = z.object({
     .string()
     .optional()
     .describe('What prevented completion, if anything. Omit if the task completed.'),
+  ...closeReportFields,
 })
 
 /**
@@ -636,6 +655,8 @@ export async function runTask(input: { taskId: string }): Promise<TaskRow> {
       '- Report the actual value you would defend to a reviewer, not the value you hoped for.',
       '- If you missed a target, say so in resultSummary and fill learningCase with what the attempt taught the department.',
       '- If something outside your decision rights blocked you, name it in blockedBy rather than deciding it yourself.',
+      '',
+      ...taskContractPrompt(parseFrame(task.frame)),
     ]
       .filter(Boolean)
       .join('\n'),
@@ -665,6 +686,9 @@ export async function runTask(input: { taskId: string }): Promise<TaskRow> {
         actuals: parsed.actuals,
         blockedBy: parsed.blockedBy ?? null,
         learningCase: parsed.learningCase ?? null,
+        premiseCheck: parsed.premiseCheck ?? null,
+        claims: parsed.claims,
+        unknowns: parsed.unknowns,
       },
       progress: parsed.progress,
       modelUsedId: route.modelId,
@@ -778,6 +802,10 @@ export async function checkTask(input: {
   const result = (task.result ?? {}) as {
     actuals?: Record<string, number>
     learningCase?: string | null
+    blockedBy?: string | null
+    premiseCheck?: PremiseCheck | null
+    claims?: Claim[]
+    unknowns?: string[]
   }
 
   const outcome = runCheck({
@@ -799,6 +827,21 @@ export async function checkTask(input: {
     outcome,
   })
 
+  // The close is derived from the check and the labelled claims, never taken
+  // from the sub-agent's own word: targets met on estimates close PARTIAL.
+  const close = deriveCloseStatus({
+    verdict: outcome.result,
+    blockedBy: result.blockedBy ?? null,
+    premiseCheck: result.premiseCheck ?? null,
+    claims: result.claims ?? [],
+    unknowns: result.unknowns ?? [],
+    hasFrame: parseFrame(task.frame) !== null,
+  })
+  await db
+    .update(subAgentTasks)
+    .set({ closeStatus: close.status, result: { ...result, closeReason: close.reason } })
+    .where(and(eq(subAgentTasks.id, task.id), eq(subAgentTasks.userId, userId)))
+
   // The synapsis record: the reported output and its measured outcome, the way
   // the upstream engine persists the Check stage as JSONB. The chain closes
   // here unless a learning case reopens it into a KAIZEN cycle.
@@ -817,7 +860,10 @@ export async function checkTask(input: {
     userId,
     outputId: task.id,
     actuals: result.actuals ?? {},
-    evaluations: { score: outcome.score },
+    evaluations: { score: outcome.score, closeReason: close.reason },
+    closeStatus: close.status,
+    claims: result.claims ?? [],
+    unknowns: result.unknowns ?? [],
     outcomeScore: outcome.result,
     targetMet: outcome.result === 'PASS',
     converged: outcome.result === 'PASS',
@@ -834,7 +880,7 @@ export async function checkTask(input: {
       artifactType: 'outcome',
       artifactId: task.id,
       agentId: task.parentSpecialistKey,
-      content: { result: outcome.result, score: outcome.score },
+      content: { result: outcome.result, score: outcome.score, closeStatus: close.status },
     })
     await recordTransition({
       userId,

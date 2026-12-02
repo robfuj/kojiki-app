@@ -159,6 +159,8 @@ export async function recordProblem(input: {
   assumptions?: string[]
   constraints?: string[]
   unknowns?: string[]
+  premise?: string | null
+  cheapestTest?: string | null
 }): Promise<void> {
   await db
     .insert(synapsisProblems)
@@ -172,6 +174,8 @@ export async function recordProblem(input: {
       assumptions: input.assumptions ?? [],
       constraints: input.constraints ?? [],
       unknowns: input.unknowns ?? [],
+      premise: input.premise ?? null,
+      cheapestTest: input.cheapestTest ?? null,
     })
     .onConflictDoUpdate({
       target: synapsisProblems.problemId,
@@ -179,6 +183,10 @@ export async function recordProblem(input: {
         goal: input.goal,
         context: input.context ?? {},
         constraints: input.constraints ?? [],
+        assumptions: input.assumptions ?? [],
+        unknowns: input.unknowns ?? [],
+        premise: input.premise ?? null,
+        cheapestTest: input.cheapestTest ?? null,
       },
     })
 }
@@ -226,6 +234,9 @@ export async function recordOutcome(input: {
   deviationAnalysis?: string | null
   confidence?: string | null
   kaizenIteration?: number | null
+  closeStatus?: string | null
+  claims?: unknown[]
+  unknowns?: string[]
 }): Promise<void> {
   const outcomeId = `outcome:${input.outputId}`
   await db
@@ -244,6 +255,9 @@ export async function recordOutcome(input: {
       deviationAnalysis: input.deviationAnalysis ?? null,
       confidence: input.confidence ?? null,
       kaizenIteration: input.kaizenIteration ?? null,
+      closeStatus: input.closeStatus ?? null,
+      claims: input.claims ?? [],
+      unknowns: input.unknowns ?? [],
     })
     .onConflictDoUpdate({
       target: synapsisOutcomes.outcomeId,
@@ -254,6 +268,9 @@ export async function recordOutcome(input: {
         targetMet: input.targetMet ?? null,
         converged: input.converged ?? null,
         guardrailViolations: input.guardrailViolations ?? [],
+        closeStatus: input.closeStatus ?? null,
+        claims: input.claims ?? [],
+        unknowns: input.unknowns ?? [],
       },
     })
 }

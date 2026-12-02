@@ -30,6 +30,8 @@ import {
 } from 'lucide-react'
 import { useState } from 'react'
 import { ActionButton, EscalationForm, ModelApproval } from '@/components/workspace/task-card-parts'
+import { TaskCloseSection, TaskFrameSection } from '@/components/workspace/task-synapse'
+import { parseFrame, type Claim, type PremiseCheck } from '@/lib/synapse/contract'
 
 /**
  * One sub-agent task, rendered as the Kaizen cycle it actually went through.
@@ -102,7 +104,12 @@ export function TaskCard({ task, onChanged, onTalkToSubAgent }: TaskCardProps) {
     actuals?: Record<string, number>
     blockedBy?: string | null
     learningCase?: string | null
+    premiseCheck?: PremiseCheck | null
+    claims?: Claim[]
+    unknowns?: string[]
+    closeReason?: string | null
   }
+  const frame = parseFrame(task.frame)
   // Check writes the measured values onto the task; before it runs they only exist
   // in what the sub-agent reported.
   const actuals =
@@ -338,6 +345,8 @@ export function TaskCard({ task, onChanged, onTalkToSubAgent }: TaskCardProps) {
           )}
         </section>
 
+        {frame && <TaskFrameSection frame={frame} />}
+
         {/* The head proposed a model; nothing runs until the user authorises it. */}
         {task.status === 'proposed' && (
           <ModelApproval
@@ -364,6 +373,14 @@ export function TaskCard({ task, onChanged, onTalkToSubAgent }: TaskCardProps) {
                 Blocked by: {result.blockedBy}
               </p>
             )}
+
+            <TaskCloseSection
+              status={task.closeStatus}
+              reason={result.closeReason ?? null}
+              premiseCheck={result.premiseCheck ?? null}
+              claims={result.claims ?? []}
+              unknowns={result.unknowns ?? []}
+            />
 
             {(task.actualCostUsd !== null || task.estimatedCostUsd !== null) && (
               <p className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-sm text-muted-foreground">

@@ -17,7 +17,8 @@
     "db:migrate-workspace-tabs": "node scripts/migrate-workspace-tabs.mjs",
     "db:migrate-engine": "node scripts/migrate-engine-schema.mjs",
     "db:migrate-governance": "node scripts/migrate-governance.mjs",
-    "db:migrate-free-first": "node scripts/migrate-free-first.mjs"
+    "db:migrate-free-first": "node scripts/migrate-free-first.mjs",
+    "db:migrate-synapse-contract": "node scripts/migrate-synapse-contract.mjs"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.54",
