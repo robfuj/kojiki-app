@@ -42,14 +42,76 @@ export const CLAIM_LABELS = [
 ] as const
 export type ClaimLabel = (typeof CLAIM_LABELS)[number]
 
+export const RETRIEVAL_STATES = [
+  'NOT_ATTEMPTED',
+  'ATTEMPTED_FAILED',
+  'RETRIEVED_PARTIAL',
+  'RETRIEVED_AND_READ',
+] as const
+export type RetrievalState = (typeof RETRIEVAL_STATES)[number]
+
+const EARLIER_RETRIEVAL_STATES: Record<string, RetrievalState> = {
+  retrieved: 'RETRIEVED_AND_READ',
+  partial: 'RETRIEVED_PARTIAL',
+  unavailable: 'ATTEMPTED_FAILED',
+}
+
+/** Reads a stored state, including the three values used before the contract's four. */
+export function normaliseRetrievalState(value: unknown): RetrievalState {
+  if (typeof value !== 'string') return 'NOT_ATTEMPTED'
+  const current = RETRIEVAL_STATES.find((state) => state === value)
+  return current ?? EARLIER_RETRIEVAL_STATES[value] ?? 'NOT_ATTEMPTED'
+}
+
+export const evidenceItemSchema = z.object({
+  question: z.string().describe('What you needed to know'),
+  answer: z.string().describe('What you found, or that you found nothing'),
+  source: z.string().describe('Where you looked: the document or data named in your brief'),
+  retrievalState: z
+    .enum(RETRIEVAL_STATES)
+    .describe(
+      'RETRIEVED_AND_READ only for a source you were given and read. NOT_ATTEMPTED if you did not look',
+    ),
+})
+export type EvidenceItem = z.infer<typeof evidenceItemSchema>
+
+export const CLAIM_KINDS = ['ABSENCE', 'QUANTITY', 'COMPLETION', 'OTHER'] as const
+export type ClaimKind = (typeof CLAIM_KINDS)[number]
+
+// The fields after `basis` are optional so that claims stored before claim
+// verification still parse, and so that a smaller model can omit them.
 export const claimSchema = z.object({
   statement: z.string().describe('The claim, including the number if it is one'),
   label: z
     .enum(CLAIM_LABELS)
     .describe('OBSERVED only if measured or read in this task; otherwise the label that fits'),
   basis: z.string().describe('Inputs and method, or the source read. For UNKNOWN, what would resolve it'),
+  kind: z
+    .enum(CLAIM_KINDS)
+    .optional()
+    .describe(
+      'ABSENCE: something was not found. QUANTITY: a number. COMPLETION: something was done. OTHER: anything else',
+    ),
+  evidenceRefs: z
+    .array(z.number().int().min(1))
+    .optional()
+    .describe('Positions in your evidence list that this claim rests on. The first item is 1'),
+  inputs: z.string().optional().describe('For QUANTITY: the inputs the number was worked out from'),
+  method: z.string().optional().describe('For QUANTITY: how the number was worked out'),
+  observedEffect: z
+    .string()
+    .optional()
+    .describe('For COMPLETION: the effect you observed, not the action you took'),
 })
 export type Claim = z.infer<typeof claimSchema>
+
+export type VerificationStatus = 'VERIFIED' | 'UNSUPPORTED' | 'NOT_CHECKED'
+
+/** The result of checking one claim against the task's evidence. */
+export interface ClaimVerification {
+  status: VerificationStatus
+  reason: string
+}
 
 export const premiseCheckSchema = z.object({
   state: z.enum(['HELD', 'FAILED', 'NOT_RUN']).describe('NOT_RUN if the test could not be run'),
@@ -67,6 +129,11 @@ export const closeReportFields = {
     .default([])
     .describe('One labelled claim per reported metric, plus any other claim the summary relies on'),
   unknowns: z.array(z.string()).default([]).describe('What remains unknown after the work'),
+  evidence: z
+    .array(evidenceItemSchema)
+    .default([])
+    .describe('Each thing you looked up or were given, with where it came from and whether you read it'),
+  approach: z.string().optional().describe('How you went about the task, in one or two sentences'),
 }
 
 export const CLOSE_STATUSES = [
@@ -89,6 +156,8 @@ export function deriveCloseStatus(input: {
   blockedBy: string | null
   premiseCheck: PremiseCheck | null
   claims: Claim[]
+  /** One per claim, in the same order. An OBSERVED claim counts only when it verified. */
+  verifications: ClaimVerification[]
   unknowns: string[]
   hasFrame: boolean
 }): { status: CloseStatus; reason: string } {
@@ -106,11 +175,20 @@ export function deriveCloseStatus(input: {
   }
 
   const gaps: string[] = []
-  const unobserved = input.claims.filter((claim) => claim.label !== 'OBSERVED').length
+  const labelledObserved = input.claims.filter((claim) => claim.label === 'OBSERVED').length
+  const observed = input.claims.filter(
+    (claim, index) =>
+      claim.label === 'OBSERVED' && input.verifications[index]?.status === 'VERIFIED',
+  ).length
+  const unobserved = input.claims.length - observed
+  const unverified = labelledObserved - observed
   if (input.claims.length === 0) {
     gaps.push('no claim was labelled, so none can be treated as observed')
   } else if (unobserved > 0) {
-    gaps.push(`${unobserved} of ${input.claims.length} claims were not observed`)
+    gaps.push(
+      `${unobserved} of ${input.claims.length} claims were not observed` +
+        (unverified > 0 ? ` (${unverified} labelled OBSERVED did not verify)` : ''),
+    )
   }
   if (input.hasFrame && input.premiseCheck?.state !== 'HELD') {
     gaps.push('the premise was not tested')
@@ -156,6 +234,9 @@ export function taskContractPrompt(frame: TaskFrame | null): string[] {
       ? '- Run the cheapest test of the premise first and report it in premiseCheck. Report NOT_RUN if you could not run it; never report HELD for a test you did not run.'
       : '',
     '- Give one claim for every metric you report, and one for anything else your summary relies on. Label a claim OBSERVED only if you measured or read it in this task. You have no tools in this run, so a number you worked out rather than measured is an ESTIMATE, and its basis is the inputs and method you used.',
+    '- List in evidence each thing you looked up or were given: the question, what you found, the source and its retrieval state. Use RETRIEVED_AND_READ only for a source given to you in this brief that you read. You cannot search in this run, so anything you would have had to look up is NOT_ATTEMPTED.',
+    '- Give each claim its kind and, in evidenceRefs, the positions of the evidence it rests on. A QUANTITY needs inputs and method. A COMPLETION needs observedEffect. An ABSENCE needs a cited search that was attempted. A claim labelled OBSERVED that cites no evidence marked RETRIEVED_AND_READ is recorded as unsupported.',
+    '- State in approach how you went about the task, in one or two sentences.',
     '- List what remains unknown in unknowns, with what would resolve each.',
   )
   return lines

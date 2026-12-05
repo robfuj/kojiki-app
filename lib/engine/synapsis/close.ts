@@ -1,16 +1,29 @@
 import { SynapsisOrderError } from './core'
-import { and, eq } from 'drizzle-orm'
+import { and, asc, eq } from 'drizzle-orm'
 import { db } from '@/lib/db'
+import { verifyClaims } from '@/lib/claim-verification'
 import {
+  synapsisEvidence,
   synapsisLearning,
   synapsisOutcomes,
   synapsisOutputs,
   synapsisProblems,
 } from '@/lib/db/schema'
 import { stageId, StageContext, requireStage, sealStage } from './core'
-import { deriveCloseStatus, type Claim, type PremiseCheck } from '@/lib/contract'
+import {
+  deriveCloseStatus,
+  normaliseRetrievalState,
+  type Claim,
+  type EvidenceItem,
+  type PremiseCheck,
+} from '@/lib/contract'
 
 export interface OutcomeInput extends StageContext {
+  /**
+   * The findings of the run being scored, in report order. Claims cite evidence
+   * by position in this list. Absent reads as every finding the problem has.
+   */
+  findingIds?: string[]
   /** Result of the frame's cheapest test. Absent reads as not tested. */
   premiseCheck?: PremiseCheck
   /** Labelled claims the outcome rests on. Absent reads as none observed. */
@@ -73,11 +86,38 @@ export async function recordOutcome(input: OutcomeInput) {
     )
     .limit(1)
 
+  // Claims are checked against the evidence rows the problem actually has, not
+  // against anything the caller passes in, so a claim cannot cite its way past
+  // a search that was never recorded.
+  const recorded = await db
+    .select()
+    .from(synapsisEvidence)
+    .where(
+      and(
+        eq(synapsisEvidence.problemId, input.problemId),
+        eq(synapsisEvidence.userId, input.userId),
+      ),
+    )
+    .orderBy(asc(synapsisEvidence.createdAt))
+  const rows = input.findingIds
+    ? input.findingIds.flatMap((id) => recorded.filter((row) => row.findingId === id))
+    : recorded
+  const evidence: EvidenceItem[] = rows.map((row) => ({
+    question: row.question ?? '',
+    answer: row.answer ?? '',
+    source: row.source ?? '',
+    retrievalState: normaliseRetrievalState(row.retrievalState),
+  }))
+
+  const claims = input.claims ?? []
+  const verifications = verifyClaims(claims, evidence)
+
   const close = deriveCloseStatus({
     verdict: input.outcomeScore === 'met' ? 'PASS' : 'FAIL',
     blockedBy: input.blockedBy ?? null,
     premiseCheck: input.premiseCheck ?? null,
-    claims: input.claims ?? [],
+    claims,
+    verifications,
     unknowns: input.unknowns ?? [],
     hasFrame: Boolean(framed[0]?.premise),
   })
@@ -85,12 +125,16 @@ export async function recordOutcome(input: OutcomeInput) {
   await db.insert(synapsisOutcomes).values({
     outcomeId,
     closeStatus: close.status,
-    claims: input.claims ?? [],
+    claims,
     unknowns: input.unknowns ?? [],
     userId: input.userId,
     outputId: input.outputId,
     actuals: input.actuals,
-    evaluations: input.evaluations ?? {},
+    evaluations: {
+      ...(input.evaluations ?? {}),
+      closeReason: close.reason,
+      claimVerifications: verifications,
+    },
     outcomeScore: input.outcomeScore,
     targetMet: input.targetMet,
     converged: input.converged,
@@ -111,9 +155,16 @@ export async function recordOutcome(input: OutcomeInput) {
     guardrailViolations: input.guardrailViolations ?? [],
     closeStatus: close.status,
     closeReason: close.reason,
+    unsupportedClaims: verifications.filter((item) => item.status === 'UNSUPPORTED').length,
   })
 
-  return { outcomeId, closeStatus: close.status, sentinelEntryId: entry.id }
+  return {
+    outcomeId,
+    closeStatus: close.status,
+    closeReason: close.reason,
+    verifications,
+    sentinelEntryId: entry.id,
+  }
 }
 
 // ---------------------------------------------------------------------------

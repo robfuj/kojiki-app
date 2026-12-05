@@ -1,6 +1,7 @@
 import { and, eq } from 'drizzle-orm'
 import { db } from '@/lib/db'
 import { synapsisEvidence, synapsisInterpretations, synapsisProblems } from '@/lib/db/schema'
+import type { RetrievalState } from '@/lib/contract'
 import { parseSaccadeProblem } from '@/lib/schemas/governance'
 import { stageId, StageContext, requireStage, sealStage } from './core'
 import { strategise } from './decide'
@@ -13,6 +14,8 @@ export interface FrameInput extends Omit<StageContext, 'problemId'> {
    * framing over a formatting slip.
    */
   framing: unknown
+  /** The task this problem was framed for, when it came from a dispatch. */
+  dispatchId?: string | null
   context?: Record<string, unknown>
   /** What must be true for the work to be worth doing. */
   premise: string
@@ -64,7 +67,7 @@ export async function frameProblem(input: FrameInput) {
     problemId,
     userId: input.userId,
     projectId: input.projectId,
-    dispatchId: null,
+    dispatchId: input.dispatchId ?? null,
     goal: problem.title,
     context: {
       ...(input.context ?? {}),
@@ -107,8 +110,8 @@ export interface EvidenceInput extends StageContext {
   source: string
   /** high | medium | low — how much the answer can bear. */
   confidence: 'high' | 'medium' | 'low'
-  /** retrieved | partial | unavailable — whether the search actually found it. */
-  retrievalState: 'retrieved' | 'partial' | 'unavailable'
+  /** Whether a search was attempted, and whether what it found was read. */
+  retrievalState: RetrievalState
   coverageLimits?: string[]
   sufficiency?: Record<string, unknown>
 }

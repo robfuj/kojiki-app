@@ -221,6 +221,9 @@ export const subAgentTasks = pgTable('sub_agent_tasks', {
   result: jsonb('result'),
   frame: jsonb('frame'),
   closeStatus: text('closeStatus'),
+  // Ids of the SYNAPSIS stages this task has recorded, so each lifecycle step
+  // continues the same problem.
+  synapsisRefs: jsonb('synapsisRefs'),
   progress: integer('progress').notNull().default(0),
 
   // KAIZEN — Plan. The head defines what "done" means before the sub-agent runs,
