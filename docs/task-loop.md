@@ -65,7 +65,20 @@ Update this list as work lands.
 - [x] `app/actions/tasks.ts` wired; `causal.ts` and `kaizen.ts` cleaned up
 - [x] UI: evidence list and unsupported reasons
 - [x] Migration script written
-- [ ] Migration run against the database
-- [ ] Type check passes
-- [ ] `verify-synapsis.mts` updated and run
+- [x] Migration run against the database
+- [x] Type check passes (`pnpm exec tsc --noEmit`)
+- [x] `verify-synapsis.mts` updated and run: 54 passed, 0 failed
 - [ ] One task dispatched, run and checked in the browser
+
+## Running the checks
+
+```sh
+node --env-file-if-exists=/vercel/share/.env.project scripts/migrate-task-loop.mjs
+
+NODE_PATH="$PWD/node_modules/next/dist/compiled" npx --yes tsx --conditions=react-server \
+  --env-file=/vercel/share/.env.project verify-synapsis.mts
+```
+
+- `NODE_PATH` is required. `lib/db/index.ts` imports `server-only`, which is not an installed package: Next supplies it at bundle time from `node_modules/next/dist/compiled`. Without `NODE_PATH` the script stops with `Cannot find module 'server-only'` before it reaches the database.
+- `--conditions=react-server` makes that import resolve to the empty module instead of the one that throws.
+- The script writes its own rows to the SYNAPSIS tables of one project, seals Sentinel entries for them, and deletes the rows when it finishes.
