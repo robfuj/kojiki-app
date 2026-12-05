@@ -30,8 +30,19 @@ import {
 } from 'lucide-react'
 import { useState } from 'react'
 import { ActionButton, EscalationForm, ModelApproval } from '@/components/workspace/task-card-parts'
-import { TaskCloseSection, TaskFrameSection } from '@/components/workspace/task-contract'
-import { parseFrame, type Claim, type PremiseCheck } from '@/lib/contract'
+import {
+  TaskCloseSection,
+  TaskFrameSection,
+  TaskInsightsSection,
+} from '@/components/workspace/task-contract'
+import type { InsightProposal, InsightVerdictReport, TaskInsightRecord } from '@/lib/insights'
+import {
+  parseFrame,
+  type Claim,
+  type ClaimVerification,
+  type EvidenceItem,
+  type PremiseCheck,
+} from '@/lib/contract'
 
 /**
  * One sub-agent task, rendered as the Kaizen cycle it actually went through.
@@ -106,8 +117,13 @@ export function TaskCard({ task, onChanged, onTalkToSubAgent }: TaskCardProps) {
     learningCase?: string | null
     premiseCheck?: PremiseCheck | null
     claims?: Claim[]
+    claimVerifications?: ClaimVerification[]
+    evidence?: EvidenceItem[]
     unknowns?: string[]
     closeReason?: string | null
+    insightVerdicts?: InsightVerdictReport[]
+    insightProposal?: InsightProposal | null
+    insightRecord?: TaskInsightRecord | null
   }
   const frame = parseFrame(task.frame)
   // Check writes the measured values onto the task; before it runs they only exist
@@ -378,8 +394,16 @@ export function TaskCard({ task, onChanged, onTalkToSubAgent }: TaskCardProps) {
               status={task.closeStatus}
               reason={result.closeReason ?? null}
               premiseCheck={result.premiseCheck ?? null}
-              claims={result.claims ?? []}
-              unknowns={result.unknowns ?? []}
+          claims={result.claims ?? []}
+          verifications={result.claimVerifications ?? []}
+          evidence={result.evidence ?? []}
+          unknowns={result.unknowns ?? []}
+            />
+
+            <TaskInsightsSection
+              verdicts={result.insightVerdicts ?? []}
+              proposal={result.insightProposal ?? null}
+              record={result.insightRecord ?? null}
             />
 
             {(task.actualCostUsd !== null || task.estimatedCostUsd !== null) && (
@@ -448,11 +472,11 @@ export function TaskCard({ task, onChanged, onTalkToSubAgent }: TaskCardProps) {
           </section>
         )}
 
-        {/* ACT — the insight, when the attempt produced one. */}
+        {/* ACT — the learning case, when the attempt produced one. */}
         {learningCase && (
           <section className="border-t border-border pt-4">
             <p className="text-sm font-medium text-muted-foreground">
-            Insight · saved for reuse
+            Learning case · saved for reuse
           </p>
           <p className="mt-2 text-sm leading-relaxed text-foreground">
               {learningCase}

@@ -8,8 +8,23 @@ import {
   parseFrame,
   taskContractPrompt,
   type Claim,
+  type EvidenceItem,
   type PremiseCheck,
 } from '@/lib/contract'
+import { verifyClaims } from '@/lib/claim-verification'
+import {
+  insightsForBrief,
+  recordSurfaced,
+  recordTaskInsights,
+  surfacedForTask,
+} from '@/lib/insight-store'
+import { insightBriefSection, insightReportFields, insightReportPrompt } from '@/lib/insights'
+import {
+  frameTask,
+  learnForTask,
+  recordTaskCheck,
+  recordTaskRun,
+} from '@/lib/engine/synapsis/task-loop'
 import { and, asc, desc, eq } from 'drizzle-orm'
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
@@ -55,9 +70,6 @@ import {
   completeChain,
   findChainByDispatch,
   recordCausalNode,
-  recordOutcome,
-  recordOutput,
-  recordProblem,
   recordTransition,
   startChain,
 } from '@/lib/engine/causal'
@@ -310,6 +322,11 @@ export async function assignSubAgents(input: {
       and(eq(subAgentTasks.objectiveId, input.objectiveId), eq(subAgentTasks.userId, userId)),
     )
 
+  // Read once for the whole dispatch, so every task in it is shown the same
+  // insights: adopted guidance to follow, and candidates to test.
+  const briefInsights = await insightsForBrief(userId, bot.specialistKey)
+  const insightsText = insightBriefSection(briefInsights)
+
   const created: TaskRow[] = []
 
   for (const [index, assignment] of assignments.entries()) {
@@ -325,6 +342,7 @@ export async function assignSubAgents(input: {
       objectiveTitle: objective.title,
       projectObjective: project.objective,
       instruction: assignment.instruction,
+      insights: insightsText,
     })
 
     const taskId = crypto.randomUUID()
@@ -413,32 +431,15 @@ export async function assignSubAgents(input: {
       .returning()
 
     // The causal chain opens at dispatch: every artifact this task produces
-    // hangs off it, hash-linked, so the run replays stage by stage. The problem
-    // record is the synapsis Plan input, fixed before any work happens.
+    // hangs off it, hash-linked, so the run replays stage by stage. Framing is
+    // the first SYNAPSIS stage, fixed before any work happens.
     const chainId = await startChain({
       userId,
       projectId: input.projectId,
       dispatchId: taskId,
     })
-    await recordProblem({
-      userId,
-      projectId: input.projectId,
-      problemId: taskId,
-      dispatchId: taskId,
-      goal: assignment.title.trim(),
-      context: {
-        brief,
-        instruction: assignment.instruction,
-        objectiveId: objective.id,
-        subAgentKey: sub.key,
-        objectiveAsRead: assignment.frame.objectiveAsRead,
-      },
-      premise: assignment.frame.premise,
-      cheapestTest: assignment.frame.cheapestTest,
-      assumptions: assignment.frame.assumptions,
-      unknowns: assignment.frame.unknowns,
-      constraints: guardrails.map((guardrail) => JSON.stringify(guardrail)),
-    })
+    await frameTask(task)
+    await recordSurfaced(task, briefInsights)
     await recordCausalNode({
       userId,
       chainId,
@@ -573,6 +574,7 @@ const reportSchema = z.object({
     .optional()
     .describe('What prevented completion, if anything. Omit if the task completed.'),
   ...closeReportFields,
+  ...insightReportFields,
 })
 
 /**
@@ -632,6 +634,8 @@ export async function runTask(input: { taskId: string }): Promise<TaskRow> {
           .join('\n')
       : '- No criteria were recorded; report what you can measure.'
 
+  const shownInsights = await surfacedForTask(userId, task.id)
+
   const { toolCalls, usage } = await generateText({
     model: route.model,
     // The brief IS the system prompt: what the user reads in the UI is exactly
@@ -657,6 +661,7 @@ export async function runTask(input: { taskId: string }): Promise<TaskRow> {
       '- If something outside your decision rights blocked you, name it in blockedBy rather than deciding it yourself.',
       '',
       ...taskContractPrompt(parseFrame(task.frame)),
+      ...insightReportPrompt(shownInsights.length),
     ]
       .filter(Boolean)
       .join('\n'),
@@ -689,6 +694,10 @@ export async function runTask(input: { taskId: string }): Promise<TaskRow> {
         premiseCheck: parsed.premiseCheck ?? null,
         claims: parsed.claims,
         unknowns: parsed.unknowns,
+        evidence: parsed.evidence,
+        approach: parsed.approach ?? null,
+        insightVerdicts: parsed.insightVerdicts,
+        insightProposal: parsed.insightProposal ?? null,
       },
       progress: parsed.progress,
       modelUsedId: route.modelId,
@@ -766,6 +775,16 @@ export async function runTask(input: { taskId: string }): Promise<TaskRow> {
     })
   }
 
+  // Last, so a refusal here leaves the report stored. Check records these
+  // stages from the stored report when they are missing.
+  await recordTaskRun(task, {
+    resultSummary: parsed.resultSummary,
+    actuals: parsed.actuals,
+    progress: parsed.progress,
+    evidence: parsed.evidence,
+    approach: parsed.approach ?? null,
+  })
+
   revalidatePath('/')
 
   const [updated] = await db
@@ -806,7 +825,12 @@ export async function checkTask(input: {
     premiseCheck?: PremiseCheck | null
     claims?: Claim[]
     unknowns?: string[]
+    evidence?: EvidenceItem[]
+    insightVerdicts?: unknown
+    insightProposal?: unknown
   }
+  const claims = result.claims ?? []
+  const unknowns = result.unknowns ?? []
 
   const outcome = runCheck({
     criteria: task.successCriteria as SuccessCriterion[],
@@ -815,6 +839,29 @@ export async function checkTask(input: {
     // An explicit learning case wins; otherwise fall back to what the sub-agent
     // itself reported, since it is the one that knows what it learned.
     learningCase: input.learningCase ?? result.learningCase ?? null,
+  })
+
+  // The outcome stage is recorded before the verdict is persisted: if the
+  // engine refuses it, the task stays reported and the check can be run again.
+  const engineClose = await recordTaskCheck(task, {
+    verdict: outcome.result,
+    score: outcome.score,
+    breaches: outcome.breaches.map(
+      (breach) => `${breach.metric}: ${breach.actual} against a limit of ${breach.limit}`,
+    ),
+    actuals: result.actuals ?? {},
+    premiseCheck: result.premiseCheck ?? null,
+    claims,
+    unknowns,
+    blockedBy: result.blockedBy ?? null,
+  })
+
+  // Also before the verdict is persisted, and safe to repeat: a check that
+  // fails after this point records nothing twice when it is run again.
+  const insightRecord = await recordTaskInsights(task, {
+    verdicts: result.insightVerdicts,
+    proposal: result.insightProposal,
+    validationResult: outcome.result,
   })
 
   await persistCheck({
@@ -828,49 +875,35 @@ export async function checkTask(input: {
   })
 
   // The close is derived from the check and the labelled claims, never taken
-  // from the sub-agent's own word: targets met on estimates close PARTIAL.
-  const close = deriveCloseStatus({
-    verdict: outcome.result,
-    blockedBy: result.blockedBy ?? null,
-    premiseCheck: result.premiseCheck ?? null,
-    claims: result.claims ?? [],
-    unknowns: result.unknowns ?? [],
-    hasFrame: parseFrame(task.frame) !== null,
-  })
+  // from the sub-agent's own word: targets met on estimates close PARTIAL. A
+  // task with no stored frame is outside the engine, so the same rules are
+  // applied here to the evidence it reported.
+  const claimVerifications =
+    engineClose?.verifications ?? verifyClaims(claims, result.evidence ?? [])
+  const close = engineClose
+    ? { status: engineClose.closeStatus, reason: engineClose.closeReason }
+    : deriveCloseStatus({
+        verdict: outcome.result,
+        blockedBy: result.blockedBy ?? null,
+        premiseCheck: result.premiseCheck ?? null,
+        claims,
+        verifications: claimVerifications,
+        unknowns,
+        hasFrame: parseFrame(task.frame) !== null,
+      })
   await db
     .update(subAgentTasks)
-    .set({ closeStatus: close.status, result: { ...result, closeReason: close.reason } })
+    .set({
+      closeStatus: close.status,
+      result: {
+        ...result,
+        closeReason: close.reason,
+        claimVerifications,
+        insightRecord,
+      },
+    })
     .where(and(eq(subAgentTasks.id, task.id), eq(subAgentTasks.userId, userId)))
 
-  // The synapsis record: the reported output and its measured outcome, the way
-  // the upstream engine persists the Check stage as JSONB. The chain closes
-  // here unless a learning case reopens it into a KAIZEN cycle.
-  await recordOutput({
-    userId,
-    projectId: task.projectId,
-    outputId: task.id,
-    content: {
-      resultSummary: task.resultSummary,
-      actuals: result.actuals ?? {},
-    },
-    measurementWindow: { days: task.measurementWindowDays },
-    confidence: 'medium',
-  })
-  await recordOutcome({
-    userId,
-    outputId: task.id,
-    actuals: result.actuals ?? {},
-    evaluations: { score: outcome.score, closeReason: close.reason },
-    closeStatus: close.status,
-    claims: result.claims ?? [],
-    unknowns: result.unknowns ?? [],
-    outcomeScore: outcome.result,
-    targetMet: outcome.result === 'PASS',
-    converged: outcome.result === 'PASS',
-    iterationCount: 1,
-    guardrailViolations: outcome.breaches,
-    confidence: 'medium',
-  })
   const checkChain = await findChainByDispatch(userId, task.id)
   if (checkChain) {
     await recordCausalNode({
@@ -895,8 +928,8 @@ export async function checkTask(input: {
     await completeChain({
       userId,
       chainId: checkChain.id,
-      finalProblemId: task.id,
-      finalOutputId: task.id,
+      finalProblemId: engineClose?.refs.problemId ?? task.id,
+      finalOutputId: engineClose?.refs.outputId ?? null,
       totalTokens: (task.actualInputTokens ?? 0) + (task.actualOutputTokens ?? 0),
     })
   }
@@ -967,6 +1000,12 @@ export async function escalateTask(input: {
       .map(([metric, value]) => `${metric}=${value}`)
       .join(', ') ??
     'No result reported'
+  const hypothesis = `Completing "${task.title}" would satisfy the sub-goal's success criteria.`
+  const expected = (task.successCriteria as SuccessCriterion[])
+    .map((c) => `${c.metric} ${c.operator} ${c.target}`)
+    .join('; ')
+  const learningCase =
+    ((task.result ?? {}) as { learningCase?: string | null }).learningCase ?? null
 
   const escalation = await escalate({
     userId,
@@ -976,20 +1015,36 @@ export async function escalateTask(input: {
     agentKey: `${task.parentSpecialistKey}/${task.subAgentKey}`,
     agentTitle: task.subAgentTitle,
     errorClass: input.errorClass,
-    hypothesis: `Completing "${task.title}" would satisfy the sub-goal's success criteria.`,
+    hypothesis,
     action: task.brief,
-    expected: (task.successCriteria as SuccessCriterion[])
-      .map((c) => `${c.metric} ${c.operator} ${c.target}`)
-      .join('; '),
+    expected,
     observed,
     redefinition: input.redefinition ?? null,
     supersedes: input.supersedes ?? null,
     reason: input.reason ?? null,
-    insight: ((task.result ?? {}) as { learningCase?: string | null }).learningCase ?? null,
-    reusable: Boolean(((task.result ?? {}) as { learningCase?: string | null }).learningCase),
+    insight: learningCase,
+    reusable: Boolean(learningCase),
     proposedChange: input.proposedChange,
     recommendation: input.recommendation ?? null,
   })
+
+  // Learn closes the task's loop, once. The engine refuses an outcome that did
+  // not converge unless it carries a redefinition, so one is always given.
+  const learningId = await learnForTask(task, {
+    actor: 'kaizen',
+    insight: learningCase,
+    redefinition:
+      input.redefinition?.trim() ||
+      `${input.errorClass} error, escalated to ${escalation.layer}, which now decides what changes.`,
+    patterns: [input.errorClass],
+    experiences: [{ hypothesis, expected, observed }],
+  })
+  if (learningId) {
+    const chain = await findChainByDispatch(userId, task.id)
+    if (chain) {
+      await completeChain({ userId, chainId: chain.id, finalLearningId: learningId })
+    }
+  }
 
   revalidatePath('/')
   return {
@@ -1058,6 +1113,20 @@ export async function reabsorbTask(input: {
   // A LEARNING result is real but partial, so the node carries the score it
   // actually earned rather than being marked complete.
   const progress = task.validationResult === 'PASS' ? 100 : (task.outcomeScore ?? 0)
+
+  // Learn is recorded before the node exists, so the tree never holds a result
+  // whose loop the engine refused to close. An escalated task has already
+  // learned, and a task checked outside the engine has no outcome to learn from.
+  const learningCase =
+    ((task.result ?? {}) as { learningCase?: string | null }).learningCase ?? null
+  await learnForTask(task, {
+    actor: task.parentSpecialistKey,
+    insight: learningCase,
+    redefinition:
+      task.validationResult === 'LEARNING'
+        ? (learningCase ?? 'The targets were missed; the result is carried forward as partial.')
+        : null,
+  })
 
   const [node] = await db
     .insert(objectives)

@@ -73,6 +73,8 @@ export interface BriefContext {
   projectObjective?: string | null
   /** What the department head wants back, in its own words. */
   instruction?: string | null
+  /** Adopted guidance and insights to assess, already laid out for the brief. */
+  insights?: string | null
 }
 
 /**
@@ -104,6 +106,7 @@ export function buildSubAgentBrief(sub: SubAgent, context: BriefContext): string
     handoffTargets
       ? `\nYOU MAY HAND OFF TO:\n${handoffTargets}`
       : null,
+    context.insights ? `\n${context.insights}` : null,
   ]
     .filter((line) => line !== null)
     .join('\n')

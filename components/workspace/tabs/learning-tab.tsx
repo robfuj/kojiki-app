@@ -1,23 +1,36 @@
 'use client'
 
+import { listInsights } from '@/app/actions/insights'
 import { listProjectLearnings, type LearningRow } from '@/app/actions/workspace'
 import { useLocale } from '@/components/i18n/locale-provider'
+import { InsightCard } from '@/components/workspace/insight-card'
 import { Card } from '@/components/workspace/ui/primitives'
 import { format } from '@/lib/i18n'
+import type { InsightView } from '@/lib/insights'
 import { cn } from '@/lib/utils'
 import { ArrowRight, Lightbulb } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import useSWR from 'swr'
 
-type Section = 'insights' | 'patterns' | 'retrospectives'
+type Section = 'insights' | 'cases' | 'patterns' | 'retrospectives'
 
 interface LearningTabProps {
   projectId: string
 }
 
+/** What needs the owner first: a decision, then a review, then guidance in force. */
+function rank(insight: InsightView): number {
+  if (insight.canAdopt) return 0
+  if (insight.canReview) return 1
+  if (insight.status === 'ADOPTED') return 2
+  if (insight.status === 'CANDIDATE' || insight.status === 'UNRESOLVED') return 3
+  return 4
+}
+
 /**
- * What the organisation learned: reusable insights Kaizen sealed, the error
- * patterns behind them, and the full retrospective record.
+ * What the organisation learned: the insights proposed for reuse and where
+ * each stands, the learning cases Kaizen sealed, the error patterns behind
+ * them, and the full retrospective record.
  */
 export function LearningTab({ projectId }: LearningTabProps) {
   const { t } = useLocale()
@@ -27,9 +40,18 @@ export function LearningTab({ projectId }: LearningTabProps) {
   const { data: learnings } = useSWR(['learnings', projectId], () =>
     listProjectLearnings(projectId),
   )
+  const {
+    data: insights,
+    error: insightsError,
+    mutate: refreshInsights,
+  } = useSWR(['insights', projectId], () => listInsights(projectId))
 
   const all = learnings ?? []
   const reusable = all.filter((learning) => learning.reusable)
+  const orderedInsights = useMemo(
+    () => [...(insights ?? [])].sort((a, b) => rank(a) - rank(b)),
+    [insights],
+  )
 
   const patterns = useMemo(() => {
     const groups = new Map<
@@ -58,6 +80,7 @@ export function LearningTab({ projectId }: LearningTabProps) {
 
   const sections: { key: Section; label: string }[] = [
     { key: 'insights', label: labels.insights },
+    { key: 'cases', label: labels.cases },
     { key: 'patterns', label: labels.patterns },
     { key: 'retrospectives', label: labels.retrospectives },
   ]
@@ -94,13 +117,36 @@ export function LearningTab({ projectId }: LearningTabProps) {
         <Card className="self-start">
           {section === 'insights' && (
             <ul className="divide-y divide-border">
+              {insightsError ? (
+                <li role="alert" className="px-4 py-8 text-sm text-seal">
+                  {labels.insightsLoadFailed}
+                </li>
+              ) : orderedInsights.length === 0 ? (
+                <li className="px-4 py-8 text-sm leading-relaxed text-muted-foreground">
+                  {insights ? labels.insightsEmpty : ''}
+                </li>
+              ) : (
+                orderedInsights.map((insight) => (
+                  <InsightCard
+                    key={insight.id}
+                    insight={insight}
+                    projectId={projectId}
+                    onChanged={() => refreshInsights()}
+                  />
+                ))
+              )}
+            </ul>
+          )}
+
+          {section === 'cases' && (
+            <ul className="divide-y divide-border">
               {reusable.length === 0 ? (
                 <li className="px-4 py-8 text-sm text-muted-foreground">
                   {labels.empty}
                 </li>
               ) : (
                 reusable.map((learning) => (
-                  <InsightRow
+                  <CaseRow
                     key={learning.id}
                     learning={learning}
                     sub={format(labels.basedOn, {
@@ -198,7 +244,7 @@ export function LearningTab({ projectId }: LearningTabProps) {
   )
 }
 
-function InsightRow({
+function CaseRow({
   learning,
   sub,
   date,

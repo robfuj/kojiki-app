@@ -1,4 +1,5 @@
 import {
+  bigserial,
   boolean,
   doublePrecision,
   integer,
@@ -221,6 +222,9 @@ export const subAgentTasks = pgTable('sub_agent_tasks', {
   result: jsonb('result'),
   frame: jsonb('frame'),
   closeStatus: text('closeStatus'),
+  // Ids of the SYNAPSIS stages this task has recorded, so each lifecycle step
+  // continues the same problem.
+  synapsisRefs: jsonb('synapsisRefs'),
   progress: integer('progress').notNull().default(0),
 
   // KAIZEN — Plan. The head defines what "done" means before the sub-agent runs,
@@ -1008,6 +1012,50 @@ export const kaizenLearningCases = pgTable('kaizen_learning_cases', {
   verdict: text('verdict').notNull().default('LEARNING'),
   sentinelEntryId: text('sentinelEntryId'),
   createdAt: timestamp('createdAt').notNull().defaultNow(),
+})
+
+// An insight: a general practice a run proposed, meant to hold on other work.
+// A learning case records what happened once; this records what to do next
+// time. The row is written once and has no status column: the status is folded
+// from kaizen_insight_events.
+export const kaizenInsights = pgTable('kaizen_insights', {
+  id: text('id').primaryKey(),
+  userId: text('userId').notNull(),
+  projectId: text('projectId').notNull(),
+  taskId: text('taskId'),
+  domain: text('domain').notNull(),
+  proposedBy: text('proposedBy').notNull(),
+  proposedByTitle: text('proposedByTitle').notNull(),
+  modelId: text('modelId'),
+  payloadType: text('payloadType').notNull(),
+  abstraction: text('abstraction'),
+  payload: text('payload').notNull(),
+  shortForm: text('shortForm').notNull(),
+  trigger: text('trigger').notNull(),
+  scope: text('scope').notNull(),
+  untestedScopes: jsonb('untestedScopes').notNull().default([]),
+  remainingUncertainty: jsonb('remainingUncertainty').notNull().default([]),
+  narrows: text('narrows'),
+  supersedes: text('supersedes'),
+  sentinelEntryId: text('sentinelEntryId'),
+  createdAt: timestamp('createdAt').notNull().defaultNow(),
+})
+
+// Everything that happens to an insight: it was shown to a run, a run reported
+// on it, a second opinion was given, the owner decided. Append-only; the
+// sequence orders the events without relying on the clock.
+export const kaizenInsightEvents = pgTable('kaizen_insight_events', {
+  id: text('id').primaryKey(),
+  sequence: bigserial('sequence', { mode: 'number' }).notNull(),
+  userId: text('userId').notNull(),
+  insightId: text('insightId').notNull(),
+  kind: text('kind').notNull(),
+  projectId: text('projectId'),
+  taskId: text('taskId'),
+  recordedBy: text('recordedBy').notNull(),
+  detail: jsonb('detail').notNull().default({}),
+  sentinelEntryId: text('sentinelEntryId'),
+  recordedAt: timestamp('recordedAt').notNull().defaultNow(),
 })
 
 // Agent-to-agent handoffs. A signal says something; a handoff obliges the
