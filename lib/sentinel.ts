@@ -74,6 +74,13 @@ export type SentinelEntryType =
   | 'handoff_closed'
   // KAIZEN — a classified learning case, sealed so the insight cannot be restated.
   | 'learning_captured'
+  // INSIGHTS — the proposal, what each run reported on it, the second opinion
+  // and the owner's decision. Sealing them is what lets a reader check that an
+  // insight was adopted on the evidence shown, by the owner and nobody else.
+  | 'insight_proposed'
+  | 'insight_assessed'
+  | 'insight_reviewed'
+  | 'insight_decided'
   // SYNAPSIS — one seal per stage of the reasoning loop. Sealing each stage is
   // what makes the chain auditable: a reader can see that a conclusion was
   // reached *after* evidence was gathered, rather than an agent asserting it had

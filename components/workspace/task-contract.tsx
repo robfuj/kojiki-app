@@ -5,6 +5,7 @@ import type {
   PremiseCheck,
   TaskFrame,
 } from '@/lib/contract'
+import type { InsightProposal, InsightVerdictReport, TaskInsightRecord } from '@/lib/insights'
 import { cn } from '@/lib/utils'
 
 const HEADING = 'text-sm font-medium text-muted-foreground'
@@ -45,6 +46,67 @@ export function TaskFrameSection({ frame }: { frame: TaskFrame }) {
       <ItemList title="Unknowns at the start" items={frame.unknowns} />
       <ItemList title="Assumptions" items={frame.assumptions} />
     </section>
+  )
+}
+
+/**
+ * What the sub-agent reported about insights: a verdict on each one its brief
+ * listed, and the insight it proposed, if any.
+ */
+export function TaskInsightsSection({
+  verdicts,
+  proposal,
+  record,
+}: {
+  verdicts: InsightVerdictReport[]
+  proposal: InsightProposal | null
+  /** Set once the task is checked, which is when insights are recorded. */
+  record: TaskInsightRecord | null
+}) {
+  if (verdicts.length === 0 && !proposal) return null
+
+  return (
+    <div className="mt-4 flex flex-col gap-2.5">
+      {verdicts.length > 0 && (
+        <div>
+          <p className={HEADING}>Insights assessed</p>
+          <ul className="mt-1 flex flex-col gap-2">
+            {verdicts.map((item) => (
+              <li key={item.insightId} className="text-sm leading-relaxed text-foreground">
+                <span className={cn(CODE, 'mr-2')}>{item.verdict}</span>
+                <span className="font-mono text-muted-foreground">{item.insightId}</span>
+                <span className="block">{item.why}</span>
+                {item.wouldContradict && (
+                  <span className="block text-muted-foreground">
+                    Would have contradicted it: {item.wouldContradict}
+                    {item.looked
+                      ? ` · Looked${item.found ? `, found: ${item.found}` : ''}`
+                      : ' · Did not look'}
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {proposal && (
+        <div>
+          <p className={HEADING}>Insight proposed</p>
+          <p className="mt-1 text-sm leading-relaxed text-foreground">{proposal.payload}</p>
+          <p className="text-sm leading-relaxed text-muted-foreground">
+            When: {proposal.trigger} · Scope: {proposal.scope}
+          </p>
+          <p className="text-sm leading-relaxed text-muted-foreground">
+            {record?.proposedInsightId
+              ? `Recorded as ${record.proposedInsightId}, a candidate. Only you can adopt it, from the Learning tab.`
+              : record?.duplicateOf
+                ? `Not recorded: it repeats ${record.duplicateOf}.`
+                : 'It is recorded as a candidate when the task is checked.'}
+          </p>
+        </div>
+      )}
+    </div>
   )
 }
 

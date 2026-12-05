@@ -13,6 +13,13 @@ import {
 } from '@/lib/contract'
 import { verifyClaims } from '@/lib/claim-verification'
 import {
+  insightsForBrief,
+  recordSurfaced,
+  recordTaskInsights,
+  surfacedForTask,
+} from '@/lib/insight-store'
+import { insightBriefSection, insightReportFields, insightReportPrompt } from '@/lib/insights'
+import {
   frameTask,
   learnForTask,
   recordTaskCheck,
@@ -315,6 +322,11 @@ export async function assignSubAgents(input: {
       and(eq(subAgentTasks.objectiveId, input.objectiveId), eq(subAgentTasks.userId, userId)),
     )
 
+  // Read once for the whole dispatch, so every task in it is shown the same
+  // insights: adopted guidance to follow, and candidates to test.
+  const briefInsights = await insightsForBrief(userId, bot.specialistKey)
+  const insightsText = insightBriefSection(briefInsights)
+
   const created: TaskRow[] = []
 
   for (const [index, assignment] of assignments.entries()) {
@@ -330,6 +342,7 @@ export async function assignSubAgents(input: {
       objectiveTitle: objective.title,
       projectObjective: project.objective,
       instruction: assignment.instruction,
+      insights: insightsText,
     })
 
     const taskId = crypto.randomUUID()
@@ -426,6 +439,7 @@ export async function assignSubAgents(input: {
       dispatchId: taskId,
     })
     await frameTask(task)
+    await recordSurfaced(task, briefInsights)
     await recordCausalNode({
       userId,
       chainId,
@@ -560,6 +574,7 @@ const reportSchema = z.object({
     .optional()
     .describe('What prevented completion, if anything. Omit if the task completed.'),
   ...closeReportFields,
+  ...insightReportFields,
 })
 
 /**
@@ -619,6 +634,8 @@ export async function runTask(input: { taskId: string }): Promise<TaskRow> {
           .join('\n')
       : '- No criteria were recorded; report what you can measure.'
 
+  const shownInsights = await surfacedForTask(userId, task.id)
+
   const { toolCalls, usage } = await generateText({
     model: route.model,
     // The brief IS the system prompt: what the user reads in the UI is exactly
@@ -644,6 +661,7 @@ export async function runTask(input: { taskId: string }): Promise<TaskRow> {
       '- If something outside your decision rights blocked you, name it in blockedBy rather than deciding it yourself.',
       '',
       ...taskContractPrompt(parseFrame(task.frame)),
+      ...insightReportPrompt(shownInsights.length),
     ]
       .filter(Boolean)
       .join('\n'),
@@ -678,6 +696,8 @@ export async function runTask(input: { taskId: string }): Promise<TaskRow> {
         unknowns: parsed.unknowns,
         evidence: parsed.evidence,
         approach: parsed.approach ?? null,
+        insightVerdicts: parsed.insightVerdicts,
+        insightProposal: parsed.insightProposal ?? null,
       },
       progress: parsed.progress,
       modelUsedId: route.modelId,
@@ -806,6 +826,8 @@ export async function checkTask(input: {
     claims?: Claim[]
     unknowns?: string[]
     evidence?: EvidenceItem[]
+    insightVerdicts?: unknown
+    insightProposal?: unknown
   }
   const claims = result.claims ?? []
   const unknowns = result.unknowns ?? []
@@ -832,6 +854,14 @@ export async function checkTask(input: {
     claims,
     unknowns,
     blockedBy: result.blockedBy ?? null,
+  })
+
+  // Also before the verdict is persisted, and safe to repeat: a check that
+  // fails after this point records nothing twice when it is run again.
+  const insightRecord = await recordTaskInsights(task, {
+    verdicts: result.insightVerdicts,
+    proposal: result.insightProposal,
+    validationResult: outcome.result,
   })
 
   await persistCheck({
@@ -865,7 +895,12 @@ export async function checkTask(input: {
     .update(subAgentTasks)
     .set({
       closeStatus: close.status,
-      result: { ...result, closeReason: close.reason, claimVerifications },
+      result: {
+        ...result,
+        closeReason: close.reason,
+        claimVerifications,
+        insightRecord,
+      },
     })
     .where(and(eq(subAgentTasks.id, task.id), eq(subAgentTasks.userId, userId)))
 

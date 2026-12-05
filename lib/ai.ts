@@ -2,11 +2,13 @@ import { createAnthropic } from '@ai-sdk/anthropic'
 import { createOpenAI } from '@ai-sdk/openai'
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import type { LanguageModel } from 'ai'
+import { modelFamily } from '@/lib/insights'
 import { readFreeFirst } from '@/lib/preferences'
 import {
   cheapestCapableModelForProvider,
   getDefaultProvider,
   getProviderKey,
+  PROVIDER_IDS,
   PROVIDERS,
   type ProviderId,
 } from '@/lib/providers'
@@ -267,6 +269,62 @@ export async function resolveModelForUser(
     provider,
     modelId,
     label: `${PROVIDERS[provider].label} · ${modelId}`,
+  }
+}
+
+/**
+ * Resolves a model from outside the named families, for a second opinion.
+ *
+ * The user's connected providers are tried first, the default before the
+ * others, then the Gateway. Returns null when nothing outside those families
+ * can be reached: a review by the family that wrote the work is not a second
+ * opinion, so there is no fallback to one.
+ */
+export async function resolveModelOutsideFamilies(
+  userId: string,
+  excludedFamilies: string[],
+): Promise<ResolvedRoute | null> {
+  const excluded = new Set(excludedFamilies.map((family) => family.toLowerCase()))
+  const freeFirst = await readFreeFirst(userId)
+  const defaultProvider = await getDefaultProvider(userId)
+  const order = [
+    ...(defaultProvider ? [defaultProvider] : []),
+    ...PROVIDER_IDS.filter((provider) => provider !== defaultProvider),
+  ]
+
+  for (const provider of order) {
+    const key = await getProviderKey(userId, provider)
+    if (!key) continue
+    const modelId = await cheapestCapableModelForProvider(provider, {
+      freeFirst,
+      excludeVendors: [...excluded],
+    })
+    if (!modelId) continue
+    return {
+      model: buildClient(provider, key)(stripVendorPrefix(provider, modelId)),
+      provider,
+      modelId,
+      label: `${PROVIDERS[provider].label} · ${modelId}`,
+    }
+  }
+
+  const outside = (modelId: string) => {
+    const family = modelFamily(modelId)
+    return family !== null && !excluded.has(family)
+  }
+  const ids = await gatewayModelIds()
+  const override = process.env.AI_GATEWAY_MODEL?.trim()
+  const modelId =
+    override && outside(override) && (ids.length === 0 || ids.includes(override))
+      ? override
+      : ids.find((id) => id.endsWith('-free') && outside(id))
+  if (!modelId) return null
+
+  return {
+    model: modelId as unknown as LanguageModel,
+    provider: 'ai-gateway',
+    modelId,
+    label: `AI Gateway · ${modelId}`,
   }
 }
 

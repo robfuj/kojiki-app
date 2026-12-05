@@ -462,9 +462,14 @@ function vendorOf(entry: CatalogEntry): string {
  */
 export async function cheapestCapableModelForProvider(
   provider: ProviderId,
-  options: { freeFirst?: boolean } = {},
+  options: { freeFirst?: boolean; excludeVendors?: string[] } = {},
 ): Promise<string | null> {
-  const capable = (await getCatalog()).filter(isCapable)
+  // A second opinion has to come from a different model family, so the caller
+  // can rule vendors out. Compared in lower case, as the families are derived.
+  const excluded = new Set((options.excludeVendors ?? []).map((vendor) => vendor.toLowerCase()))
+  const capable = (await getCatalog())
+    .filter(isCapable)
+    .filter((entry) => !excluded.has(vendorOf(entry).toLowerCase()))
   const candidates =
     provider === 'openrouter'
       ? capable
