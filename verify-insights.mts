@@ -206,8 +206,16 @@ check('no model has no family', modelFamily(null) === null)
 // ---------------------------------------------------------------------------
 
 console.log('\nstore')
-const [key] = await db.select().from(sentinelKeys).limit(1)
-if (!key) { console.log('no sentinel key'); process.exit(1) }
+// The store seals Sentinel entries, which are never deleted, and two of them
+// are signed as the project owner. The ledger they land in is named, not picked.
+const targetProjectId = process.env.VERIFY_PROJECT_ID
+if (!targetProjectId) {
+  console.log('  skipped: set VERIFY_PROJECT_ID to the project whose ledger these checks may write to')
+  console.log(`\n${pass} passed, ${fail} failed`)
+  process.exit(fail === 0 ? 0 : 1)
+}
+const [key] = await db.select().from(sentinelKeys).where(eq(sentinelKeys.projectId, targetProjectId)).limit(1)
+if (!key) { console.log(`  no sentinel key for project ${targetProjectId}`); process.exit(1) }
 console.log(`  project: ${key.projectId}`)
 
 const marker = `verify-insights ${crypto.randomUUID()}`
