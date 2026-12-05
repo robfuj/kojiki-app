@@ -31,7 +31,13 @@ import {
 import { useState } from 'react'
 import { ActionButton, EscalationForm, ModelApproval } from '@/components/workspace/task-card-parts'
 import { TaskCloseSection, TaskFrameSection } from '@/components/workspace/task-contract'
-import { parseFrame, type Claim, type PremiseCheck } from '@/lib/contract'
+import {
+  parseFrame,
+  type Claim,
+  type ClaimVerification,
+  type EvidenceItem,
+  type PremiseCheck,
+} from '@/lib/contract'
 
 /**
  * One sub-agent task, rendered as the Kaizen cycle it actually went through.
@@ -106,6 +112,8 @@ export function TaskCard({ task, onChanged, onTalkToSubAgent }: TaskCardProps) {
     learningCase?: string | null
     premiseCheck?: PremiseCheck | null
     claims?: Claim[]
+    claimVerifications?: ClaimVerification[]
+    evidence?: EvidenceItem[]
     unknowns?: string[]
     closeReason?: string | null
   }
@@ -378,8 +386,10 @@ export function TaskCard({ task, onChanged, onTalkToSubAgent }: TaskCardProps) {
               status={task.closeStatus}
               reason={result.closeReason ?? null}
               premiseCheck={result.premiseCheck ?? null}
-              claims={result.claims ?? []}
-              unknowns={result.unknowns ?? []}
+          claims={result.claims ?? []}
+          verifications={result.claimVerifications ?? []}
+          evidence={result.evidence ?? []}
+          unknowns={result.unknowns ?? []}
             />
 
             {(task.actualCostUsd !== null || task.estimatedCostUsd !== null) && (

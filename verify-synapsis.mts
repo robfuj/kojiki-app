@@ -17,7 +17,8 @@ import { produceOutput, strategise } from '@/lib/engine/synapsis/decide'
 import { integrateLearning, recordOutcome } from '@/lib/engine/synapsis/close'
 import { synapsisChain, synapsisStatus } from '@/lib/engine/synapsis/status'
 import { sentinelKeys } from '@/lib/db/schema'
-import { deriveCloseStatus } from '@/lib/contract'
+import { deriveCloseStatus, type Claim, type EvidenceItem } from '@/lib/contract'
+import { verifyClaim } from '@/lib/claim-verification'
 
 let pass = 0
 let fail = 0
@@ -55,7 +56,7 @@ const frame = {
   cheapestTest: 'Call a later stage on a problem that has not been framed.',
 }
 const observed = [
-  { statement: 'All seven stages were sealed', label: 'OBSERVED' as const, basis: 'Read from this run' },
+  { statement: 'All seven stages were sealed', label: 'OBSERVED' as const, basis: 'Read from this run', evidenceRefs: [1] },
 ]
 
 console.log('ORDERING ENFORCEMENT')
@@ -64,7 +65,7 @@ const pid = `P-${String(Date.now()).slice(-10)}`
 // Every stage must refuse to run before its predecessor. This is the property
 // that makes the loop a chain rather than a set of independent notes.
 await throws('evidence refused before framing', () =>
-  gatherEvidence({ ...base, problemId: pid, question: 'q', answer: 'a', source: 's', confidence: 'high', retrievalState: 'retrieved' }), 'frame')
+  gatherEvidence({ ...base, problemId: pid, question: 'q', answer: 'a', source: 's', confidence: 'high', retrievalState: 'RETRIEVED_AND_READ' }), 'frame')
 await throws('interpret refused before evidence', () =>
   interpret({ ...base, problemId: pid, synthesis: 'x', confidence: 'high', interpretationRef: 'INTP-0000000000' } as never), 'evidence')
 await throws('strategise refused before interpret', () =>
@@ -78,7 +79,7 @@ await throws('learn refused before outcome', () =>
 
 let orderErrors = 0
 for (const fn of [
-  () => gatherEvidence({ ...base, problemId: pid, question: 'q', answer: 'a', source: 's', confidence: 'high' as const, retrievalState: 'retrieved' as const }),
+  () => gatherEvidence({ ...base, problemId: pid, question: 'q', answer: 'a', source: 's', confidence: 'high' as const, retrievalState: 'RETRIEVED_AND_READ' as const }),
 ]) {
   try { await fn() } catch (error) { if (error instanceof SynapsisOrderError) orderErrors++ }
 }
@@ -100,7 +101,7 @@ await throws('re-framing the same id is refused', () =>
 const sloppy = await frameProblem({ ...base, ...frame, framing: { ...framing('p-42'), title: 'Repaired framing check' } })
 check('near-miss id is repaired', sloppy.repaired && /^P-\d{10}$/.test(sloppy.problemId), sloppy.problemId)
 
-const ev = await gatherEvidence({ ...base, problemId: pid, question: 'Does the loop enforce order?', answer: 'Yes', source: 'this run', confidence: 'high', retrievalState: 'retrieved' })
+const ev = await gatherEvidence({ ...base, problemId: pid, question: 'Does the loop enforce order?', answer: 'Yes', source: 'this run', confidence: 'high', retrievalState: 'RETRIEVED_AND_READ' })
 check('evidence after framing', !!ev.findingId)
 
 const intp = await interpret({ ...base, problemId: pid, synthesis: 'Order is enforced at every stage', confidence: 'high', keyDrivers: ['predecessor checks'], findingRefs: [ev.findingId] })
@@ -143,24 +144,51 @@ check('outcome stores its close status', chain.outcomes[0]?.closeStatus === 'CLO
 // A converged loop needs no redefinition.
 const pid2 = `P-${String(Date.now() + 1).slice(-10)}`
 await frameProblem({ ...base, ...frame, framing: framing(pid2) })
-const ev2 = await gatherEvidence({ ...base, problemId: pid2, question: 'q', answer: 'a', source: 's', confidence: 'high', retrievalState: 'retrieved' })
+const ev2 = await gatherEvidence({ ...base, problemId: pid2, question: 'q', answer: 'a', source: 's', confidence: 'high', retrievalState: 'RETRIEVED_AND_READ' })
 const intp2 = await interpret({ ...base, problemId: pid2, synthesis: 's', confidence: 'high' })
 const strat2 = await strategise({ ...base, problemId: pid2, interpretationRef: intp2.interpretationId, objective: 'o', rationale: 'r' })
 const out2 = await produceOutput({ ...base, problemId: pid2, strategyId: strat2.strategyId, content: {} })
-const outcome2 = await recordOutcome({ ...base, problemId: pid2, outputId: out2.outputId, actuals: {}, outcomeScore: 'met', targetMet: true, converged: true, claims: observed, premiseCheck: { state: 'HELD', finding: 'A later stage was refused on an unframed problem' } })
+const outcome2 = await recordOutcome({ ...base, problemId: pid2, outputId: out2.outputId, actuals: {}, outcomeScore: 'met', targetMet: true, converged: true, claims: observed, findingIds: [ev2.findingId], premiseCheck: { state: 'HELD', finding: 'A later stage was refused on an unframed problem' } })
 check('observed claims and a held premise close complete', outcome2.closeStatus === 'CLOSED_COMPLETE', outcome2.closeStatus)
+check('the outcome verifies each claim against recorded evidence', outcome2.verifications.length === 1 && outcome2.verifications[0].status === 'VERIFIED', JSON.stringify(outcome2.verifications))
 const learned2 = await integrateLearning({ ...base, problemId: pid2, outcomeId: outcome2.outcomeId })
 check('converged loop closes without a redefinition', !!learned2.learningId && learned2.converged === true)
 
 // The remaining branches are pure, so they are checked without writing rows.
 console.log('\nCLOSE STATUS')
-const met = { verdict: 'PASS' as const, blockedBy: null, premiseCheck: { state: 'HELD' as const, finding: 'held' }, claims: observed, unknowns: [], hasFrame: true }
+const met = { verdict: 'PASS' as const, blockedBy: null, premiseCheck: { state: 'HELD' as const, finding: 'held' }, claims: observed, verifications: [{ status: 'VERIFIED' as const, reason: 'read' }], unknowns: [], hasFrame: true }
+check('verified observed claims close complete', deriveCloseStatus(met).status === 'CLOSED_COMPLETE')
+check('an OBSERVED claim that did not verify closes partial', deriveCloseStatus({ ...met, verifications: [{ status: 'UNSUPPORTED', reason: 'cites nothing' }] }).status === 'CLOSED_PARTIAL')
 check('a failed premise is unresolved', deriveCloseStatus({ ...met, premiseCheck: { state: 'FAILED', finding: 'wrong' } }).status === 'UNRESOLVED')
 check('a blocker wins over a pass', deriveCloseStatus({ ...met, blockedBy: 'no access' }).status === 'CLOSED_BLOCKED')
 check('missed criteria are unresolved', deriveCloseStatus({ ...met, verdict: 'FAIL' }).status === 'UNRESOLVED')
 check('an estimate closes partial', deriveCloseStatus({ ...met, claims: [{ ...observed[0], label: 'ESTIMATE' }] }).status === 'CLOSED_PARTIAL')
 check('a remaining unknown closes partial', deriveCloseStatus({ ...met, unknowns: ['x'] }).status === 'CLOSED_PARTIAL')
 check('a problem with no premise is not held to a premise test', deriveCloseStatus({ ...met, premiseCheck: null, hasFrame: false }).status === 'CLOSED_COMPLETE')
+
+console.log('\nCLAIM RULES')
+const read: EvidenceItem = { question: 'q', answer: 'a', source: 'the brief', retrievalState: 'RETRIEVED_AND_READ' }
+const searched: EvidenceItem = { ...read, answer: 'No results', retrievalState: 'ATTEMPTED_FAILED' }
+const denied: EvidenceItem = { ...read, answer: 'Permission denied', retrievalState: 'ATTEMPTED_FAILED' }
+const notTried: EvidenceItem = { ...read, retrievalState: 'NOT_ATTEMPTED' }
+const claim = (extra: Partial<Claim>): Claim => ({ statement: 's', label: 'ESTIMATE', basis: 'b', ...extra })
+const verdictOf = (extra: Partial<Claim>, evidence: EvidenceItem[]) => verifyClaim(claim(extra), evidence).status
+
+check('OBSERVED citing evidence that was read verifies', verdictOf({ label: 'OBSERVED', evidenceRefs: [1] }, [read]) === 'VERIFIED')
+check('OBSERVED citing nothing is unsupported', verdictOf({ label: 'OBSERVED' }, [read]) === 'UNSUPPORTED')
+check('OBSERVED citing evidence that was not read is unsupported', verdictOf({ label: 'OBSERVED', evidenceRefs: [1] }, [notTried]) === 'UNSUPPORTED')
+check('OBSERVED on a run with no evidence is unsupported', verdictOf({ label: 'OBSERVED', evidenceRefs: [1] }, []) === 'UNSUPPORTED')
+check('a cited position that was not recorded is unsupported', verdictOf({ evidenceRefs: [2] }, [read]) === 'UNSUPPORTED')
+check('a claim with no basis is unsupported', verdictOf({ basis: ' ' }, [read]) === 'UNSUPPORTED')
+check('ABSENCE with an attempted search verifies', verdictOf({ label: 'INFERRED', kind: 'ABSENCE', evidenceRefs: [1] }, [searched]) === 'VERIFIED')
+check('ABSENCE with a denied search is unsupported', verdictOf({ label: 'INFERRED', kind: 'ABSENCE', evidenceRefs: [1] }, [denied]) === 'UNSUPPORTED')
+check('ABSENCE with a search not attempted is unsupported', verdictOf({ label: 'INFERRED', kind: 'ABSENCE', evidenceRefs: [1] }, [notTried]) === 'UNSUPPORTED')
+check('ABSENCE citing no search is unsupported', verdictOf({ label: 'INFERRED', kind: 'ABSENCE' }, [searched]) === 'UNSUPPORTED')
+check('QUANTITY with inputs and method verifies', verdictOf({ kind: 'QUANTITY', inputs: '3 runs', method: 'mean' }, []) === 'VERIFIED')
+check('QUANTITY without a method is unsupported', verdictOf({ kind: 'QUANTITY', inputs: '3 runs' }, []) === 'UNSUPPORTED')
+check('COMPLETION without an observed effect is unsupported', verdictOf({ kind: 'COMPLETION' }, []) === 'UNSUPPORTED')
+check('COMPLETION with an observed effect verifies', verdictOf({ kind: 'COMPLETION', observedEffect: 'the page returned 200' }, []) === 'VERIFIED')
+check('ASSUMED is not checked', verdictOf({ label: 'ASSUMED' }, []) === 'NOT_CHECKED')
 
 // Cleanup: these are verification rows, not a real project's reasoning.
 for (const id of [pid, sloppy.problemId, pid2]) {

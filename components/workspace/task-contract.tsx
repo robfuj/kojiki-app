@@ -1,4 +1,10 @@
-import type { Claim, PremiseCheck, TaskFrame } from '@/lib/contract'
+import type {
+  Claim,
+  ClaimVerification,
+  EvidenceItem,
+  PremiseCheck,
+  TaskFrame,
+} from '@/lib/contract'
 import { cn } from '@/lib/utils'
 
 const HEADING = 'text-sm font-medium text-muted-foreground'
@@ -47,15 +53,28 @@ export function TaskCloseSection({
   reason,
   premiseCheck,
   claims,
+  verifications,
+  evidence,
   unknowns,
 }: {
   status: string | null
   reason: string | null
   premiseCheck: PremiseCheck | null
   claims: Claim[]
+  /** One per claim, in the same order. Empty until the task is checked. */
+  verifications: ClaimVerification[]
+  evidence: EvidenceItem[]
   unknowns: string[]
 }) {
-  if (!status && !premiseCheck && claims.length === 0 && unknowns.length === 0) return null
+  if (
+    !status &&
+    !premiseCheck &&
+    claims.length === 0 &&
+    evidence.length === 0 &&
+    unknowns.length === 0
+  ) {
+    return null
+  }
 
   return (
     <div className="mt-4 flex flex-col gap-2.5">
@@ -80,16 +99,54 @@ export function TaskCloseSection({
         <div>
           <p className={HEADING}>Claims</p>
           <ul className="mt-1 flex flex-col gap-2">
-            {claims.map((claim) => (
-              <li key={claim.statement} className="text-sm leading-relaxed text-foreground">
-                <span className={cn(CODE, 'mr-2', claim.label !== 'OBSERVED' && 'text-seal')}>
-                  {claim.label}
+            {claims.map((claim, index) => {
+              const verification = verifications[index]
+              const refs = claim.evidenceRefs ?? []
+              return (
+                <li key={claim.statement} className="text-sm leading-relaxed text-foreground">
+                  <span className={cn(CODE, 'mr-2', claim.label !== 'OBSERVED' && 'text-seal')}>
+                    {claim.label}
+                  </span>
+                  {claim.statement}
+                  <span className="block text-muted-foreground">
+                    Basis: {claim.basis}
+                    {refs.length > 0 && ` · Cites evidence ${refs.join(', ')}`}
+                  </span>
+                  {verification?.status === 'UNSUPPORTED' && (
+                    <span className="block text-seal">Unsupported: {verification.reason}</span>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+        </div>
+      )}
+
+      {evidence.length > 0 && (
+        <div>
+          <p className={HEADING}>Evidence</p>
+          <ol className="mt-1 flex flex-col gap-2">
+            {evidence.map((item, index) => (
+              <li
+                key={`${index}-${item.question}`}
+                className="text-sm leading-relaxed text-foreground"
+              >
+                <span
+                  className={cn(
+                    CODE,
+                    'mr-2',
+                    item.retrievalState !== 'RETRIEVED_AND_READ' && 'text-seal',
+                  )}
+                >
+                  {item.retrievalState}
                 </span>
-                {claim.statement}
-                <span className="block text-muted-foreground">Basis: {claim.basis}</span>
+                <span className="text-muted-foreground">{index + 1}. </span>
+                {item.question}
+                <span className="block">{item.answer}</span>
+                <span className="block text-muted-foreground">Source: {item.source}</span>
               </li>
             ))}
-          </ul>
+          </ol>
         </div>
       )}
 
