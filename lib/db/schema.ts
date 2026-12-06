@@ -1058,6 +1058,41 @@ export const kaizenInsightEvents = pgTable('kaizen_insight_events', {
   recordedAt: timestamp('recordedAt').notNull().defaultNow(),
 })
 
+// Where a metric can be read from. `secret` is sealed by lib/secrets.ts and is
+// decrypted only at the moment of a read.
+export const measurementSources = pgTable('measurement_sources', {
+  id: text('id').primaryKey(),
+  userId: text('userId').notNull(),
+  projectId: text('projectId').notNull(),
+  // HTTP | POSTGRES
+  kind: text('kind').notNull(),
+  name: text('name').notNull(),
+  config: jsonb('config').notNull().default({}),
+  secret: text('secret'),
+  secretHint: text('secretHint'),
+  createdAt: timestamp('createdAt').notNull().defaultNow(),
+  updatedAt: timestamp('updatedAt').notNull().defaultNow(),
+})
+
+// Which source and query give the value of a metric. One per metric in a project.
+export const measurementMappings = pgTable(
+  'measurement_mappings',
+  {
+    id: text('id').primaryKey(),
+    userId: text('userId').notNull(),
+    projectId: text('projectId').notNull(),
+    sourceId: text('sourceId').notNull(),
+    metric: text('metric').notNull(),
+    query: jsonb('query').notNull().default({}),
+    windowDays: integer('windowDays'),
+    createdAt: timestamp('createdAt').notNull().defaultNow(),
+    updatedAt: timestamp('updatedAt').notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('measurement_mappings_project_metric_unique').on(table.projectId, table.metric),
+  ],
+)
+
 // Agent-to-agent handoffs. A signal says something; a handoff obliges the
 // receiver to do something and tracks it to closure.
 export const handoffRequests = pgTable('handoff_requests', {

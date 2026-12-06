@@ -1,0 +1,206 @@
+import { verifyClaim } from '@/lib/claim-verification'
+import { deriveCloseStatus } from '@/lib/contract'
+import {
+  MeasurementError,
+  checkSecret,
+  checkSql,
+  checkUrl,
+  extractNumber,
+  failedReadEvidence,
+  httpRequestBody,
+  httpRequestUrl,
+  isBlockedAddress,
+  measurementWindow,
+  parseQuery,
+  readingClaim,
+  readingEvidence,
+  scrub,
+  sqlStatement,
+  type Reading,
+} from '@/lib/measurement'
+import { readSource } from '@/lib/measurement-adapters'
+
+let pass = 0
+let fail = 0
+
+function check(label: string, ok: boolean, detail = '') {
+  if (ok) pass += 1
+  else fail += 1
+  console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${label}${ok || !detail ? '' : ` — ${detail.slice(0, 200)}`}`)
+}
+
+function refuses(label: string, fn: () => unknown, match?: string) {
+  try {
+    fn()
+    check(label, false, 'did not refuse')
+  } catch (error) {
+    const message = error instanceof MeasurementError ? error.message : `not a MeasurementError: ${error}`
+    check(label, error instanceof MeasurementError && (!match || message.includes(match)), message)
+  }
+}
+
+const now = new Date('2026-12-06T00:00:00.000Z')
+const week = measurementWindow(7, now)
+
+console.log('addresses')
+for (const address of [
+  '127.0.0.1', '10.1.2.3', '172.16.0.1', '192.168.1.1', '169.254.169.254', '100.64.0.1',
+  '0.0.0.0', '::1', 'fd00::1', 'fe80::1', '::ffff:127.0.0.1', '::ffff:7f00:1', 'not-an-address',
+]) {
+  check(`${address} is blocked`, isBlockedAddress(address))
+}
+for (const address of ['8.8.8.8', '172.32.0.1', '2606:4700::1111', '::ffff:8.8.8.8']) {
+  check(`${address} is allowed`, !isBlockedAddress(address))
+}
+
+console.log('urls')
+for (const url of [
+  'http://api.example.com', 'https://localhost', 'https://user:pw@api.example.com',
+  'https://127.0.0.1', 'https://2130706433', 'https://[::1]', 'https://db.internal', 'not a url',
+]) {
+  check(`${url} is refused`, checkUrl(url) !== null)
+}
+check('a public https URL is allowed', checkUrl('https://api.example.com/v1') === null)
+check(
+  'the window is written into the path, encoded',
+  httpRequestUrl('https://api.example.com/v1/', '/count?since={from}', week).href ===
+    'https://api.example.com/v1/count?since=2026-11-29T00%3A00%3A00.000Z',
+)
+refuses('a path cannot name another host', () => httpRequestUrl('https://api.example.com', '@evil.example', null), 'start with')
+refuses('a path with a window needs one', () => httpRequestUrl('https://api.example.com', '/x?since={from}', null), 'window')
+refuses('a private base URL is refused at read time', () => httpRequestUrl('https://10.0.0.1', '/x', null))
+check(
+  'the window is written into a POST body',
+  httpRequestBody({ method: 'POST', path: '', body: '{"since":"{from}"}', valuePath: 'n' }, week) ===
+    '{"since":"2026-11-29T00:00:00.000Z"}',
+)
+refuses('a body that is not JSON is refused', () => httpRequestBody({ method: 'POST', path: '', body: '{since}', valuePath: 'n' }, null), 'JSON')
+check('a GET sends no body', httpRequestBody({ method: 'GET', path: '', body: '{}', valuePath: 'n' }, null) === null)
+
+console.log('values')
+check('a nested number is found', extractNumber({ results: [[42]] }, 'results.0.0') === 42)
+check('a numeric string is read', extractNumber({ count: '12.5' }, 'count') === 12.5)
+refuses('a missing path is refused', () => extractNumber({ a: 1 }, 'b'), 'nothing at')
+refuses('an inherited key is not followed', () => extractNumber({}, '__proto__'))
+refuses('a value that is not a number is refused', () => extractNumber({ a: true }, 'a'), 'not a number')
+
+console.log('sql')
+check('a SELECT is allowed', checkSql('select count(*) from orders;') === null)
+check('a WITH is allowed', checkSql('with o as (select 1) select count(*) from o') === null)
+for (const sql of ['delete from orders', 'select 1; drop table orders', 'selection', 'select $3']) {
+  check(`"${sql}" is refused`, checkSql(sql) !== null)
+}
+check(
+  'window parameters are passed in order',
+  JSON.stringify(sqlStatement('select count(*) from o where t >= $1 and t < $2;', week)) ===
+    JSON.stringify({
+      text: 'select count(*) from o where t >= $1 and t < $2',
+      values: ['2026-11-29T00:00:00.000Z', '2026-12-06T00:00:00.000Z'],
+    }),
+)
+refuses('a query with a parameter needs a window', () => sqlStatement('select $1', null), 'window')
+
+console.log('windows and secrets')
+check('no window is no window', measurementWindow(null, now) === null)
+refuses('a window of zero days is refused', () => measurementWindow(0, now))
+refuses('a window over the limit is refused', () => measurementWindow(400, now))
+check('Postgres needs a connection string', checkSecret('POSTGRES', {}, 'secret') !== null)
+check('a connection string is accepted', checkSecret('POSTGRES', {}, 'postgres://u:p@db.example.com/x') === null)
+check('no credential is stored for a source that sends none', checkSecret('HTTP', { baseUrl: 'https://a.example', auth: 'NONE' }, 'key') !== null)
+check('a bearer source needs a credential', checkSecret('HTTP', { baseUrl: 'https://a.example', auth: 'BEARER' }, null) !== null)
+check('a basic credential needs a colon', checkSecret('HTTP', { baseUrl: 'https://a.example', auth: 'BASIC' }, 'key') !== null)
+refuses('a mapping with a write is refused', () => parseQuery('POSTGRES', { sql: 'update o set x = 1' }))
+refuses('an HTTP mapping needs the path to the value', () => parseQuery('HTTP', { path: '/x' }))
+check(
+  'a secret is removed from a message',
+  scrub('failed for postgres://u:hunter2@db.example.com/x with hunter2', 'hunter2') ===
+    'failed for postgres://****@db.example.com/x with ****',
+)
+
+console.log('claims')
+const reading: Reading = {
+  metric: 'weekly_orders',
+  value: 42,
+  sourceId: 's1',
+  sourceName: 'Orders database',
+  sourceKind: 'POSTGRES',
+  query: 'select count(*) from orders where created_at >= $1',
+  window: week,
+  readAt: now.toISOString(),
+}
+const claim = readingClaim(reading, 1)
+check('a reading is evidence that was retrieved and read', readingEvidence(reading).retrievalState === 'RETRIEVED_AND_READ')
+check('a reading is an OBSERVED quantity', claim.label === 'OBSERVED' && claim.kind === 'QUANTITY')
+const verified = verifyClaim(claim, [readingEvidence(reading)])
+check('the claim from a reading verifies', verified.status === 'VERIFIED', verified.reason)
+const failed = failedReadEvidence({ metric: 'weekly_orders', sourceName: 'Orders database', reason: 'Timed out.' })
+check('a failed read is evidence that was attempted and failed', failed.retrievalState === 'ATTEMPTED_FAILED')
+check('a claim resting on a failed read does not verify', verifyClaim(claim, [failed]).status === 'UNSUPPORTED')
+check(
+  'a task whose only claim is a verified reading can close complete',
+  deriveCloseStatus({
+    verdict: 'PASS',
+    blockedBy: null,
+    premiseCheck: { state: 'HELD', finding: 'held' },
+    claims: [claim],
+    verifications: [verified],
+    unknowns: [],
+    hasFrame: true,
+  }).status === 'CLOSED_COMPLETE',
+)
+
+console.log('adapters refuse without connecting')
+const httpQuery = { path: '/x', valuePath: 'n' }
+for (const baseUrl of ['https://localhost', 'https://169.254.169.254', 'http://api.example.com']) {
+  const outcome = await readSource({ kind: 'HTTP', config: { baseUrl }, secret: null, query: httpQuery, window: null })
+  check(`HTTP ${baseUrl} is not read`, !outcome.ok)
+}
+const loopback = await readSource({
+  kind: 'POSTGRES',
+  config: {},
+  secret: 'postgres://u:hunter2@127.0.0.1/db',
+  query: { sql: 'select 1' },
+  window: null,
+})
+check('Postgres on a loopback address is not read', !loopback.ok && loopback.reason.includes('private'))
+check('the refusal does not repeat the password', !loopback.ok && !loopback.reason.includes('hunter2'))
+const write = await readSource({
+  kind: 'POSTGRES',
+  config: {},
+  secret: 'postgres://u:p@db.example.com/db',
+  query: { sql: 'delete from projects' },
+  window: null,
+})
+check('a write is refused before any connection', !write.ok && write.reason.includes('single SELECT'))
+
+console.log('live reads')
+if (process.env.VERIFY_LIVE !== '1') {
+  console.log('  skipped: set VERIFY_LIVE=1 to read a public URL and the app database (read only)')
+} else {
+  const downloads = await readSource({
+    kind: 'HTTP',
+    config: { baseUrl: 'https://api.npmjs.org' },
+    secret: null,
+    query: { path: '/downloads/point/last-week/react', valuePath: 'downloads' },
+    window: null,
+  })
+  check('a number is read from a public JSON URL', downloads.ok && downloads.value > 0, downloads.ok ? '' : downloads.reason)
+
+  const database = process.env.DATABASE_URL ?? null
+  const readDb = (sql: string, window = week) =>
+    readSource({ kind: 'POSTGRES', config: {}, secret: database, query: { sql }, window })
+
+  const count = await readDb('select count(*) from projects')
+  check('a count is read from Postgres', count.ok && count.value >= 0, count.ok ? '' : count.reason)
+  const readOnly = await readDb("select (current_setting('transaction_read_only') = 'on')::int")
+  check('the query runs in a read-only transaction', readOnly.ok && readOnly.value === 1, readOnly.ok ? '' : readOnly.reason)
+  const days = await readDb('select extract(epoch from ($2::timestamptz - $1::timestamptz)) / 86400')
+  check('the window reaches the query as $1 and $2', days.ok && days.value === 7, days.ok ? String(days.value) : days.reason)
+  const rows = await readDb('select 1 union all select 2')
+  check('a query returning two rows is refused', !rows.ok && rows.reason.includes('2 rows'), rows.ok ? '' : rows.reason)
+  const text = await readDb("select 'abc'")
+  check('a value that is not a number is refused', !text.ok && text.reason.includes('not a number'), text.ok ? '' : text.reason)
+}
+
+console.log(`${pass} passed, ${fail} failed`)
+process.exit(fail === 0 ? 0 : 1)
