@@ -18,7 +18,20 @@ import {
   sqlStatement,
   type Reading,
 } from '@/lib/measurement'
+import { eq } from 'drizzle-orm'
+import { db } from '@/lib/db'
+import { measurementSources } from '@/lib/db/schema'
 import { readSource } from '@/lib/measurement-adapters'
+import {
+  deleteProjectMeasurement,
+  deleteSource,
+  listMappings,
+  listSources,
+  readMetrics,
+  saveMapping,
+  saveSource,
+} from '@/lib/measurement-store'
+import { decryptSecret } from '@/lib/secrets'
 
 let pass = 0
 let fail = 0
@@ -200,6 +213,73 @@ if (process.env.VERIFY_LIVE !== '1') {
   check('a query returning two rows is refused', !rows.ok && rows.reason.includes('2 rows'), rows.ok ? '' : rows.reason)
   const text = await readDb("select 'abc'")
   check('a value that is not a number is refused', !text.ok && text.reason.includes('not a number'), text.ok ? '' : text.reason)
+}
+
+console.log('store')
+const databaseUrl = process.env.DATABASE_URL
+if (process.env.VERIFY_STORE !== '1' || !databaseUrl) {
+  console.log('  skipped: set VERIFY_STORE=1 to save, read and delete one source and mapping under a throwaway project id')
+} else {
+  const userId = `verify-${crypto.randomUUID()}`
+  const projectId = userId
+  const metric = 'verify_projects'
+  try {
+    const source = await saveSource({
+      userId,
+      projectId,
+      kind: 'POSTGRES',
+      name: 'App database',
+      config: {},
+      secret: databaseUrl,
+    })
+    const [row] = await db.select().from(measurementSources).where(eq(measurementSources.id, source.id))
+    check(
+      'the credential is stored sealed',
+      !!row?.secret && !row.secret.includes(databaseUrl) && decryptSecret(row.secret) === databaseUrl,
+    )
+    check(
+      'the view of a source has no credential',
+      !('secret' in source) && !JSON.stringify(source).includes(databaseUrl),
+    )
+
+    const mapping = { userId, projectId, sourceId: source.id, metric, windowDays: null }
+    await saveMapping({ ...mapping, query: { sql: 'select 1' } })
+    await saveMapping({ ...mapping, query: { sql: 'select count(*) from projects' } })
+    const mappings = await listMappings(userId, projectId)
+    check(
+      'saving a metric again replaces its mapping',
+      mappings.length === 1 && JSON.stringify(mappings[0].query).includes('count'),
+    )
+    const foreign = await saveMapping({
+      ...mapping,
+      userId: 'someone-else',
+      query: { sql: 'select 1' },
+    }).then(
+      () => 'saved',
+      (error: Error) => error.message,
+    )
+    check('another user cannot map to this source', foreign === 'Source not found.', foreign)
+
+    const [read] = await readMetrics(userId, projectId, [metric, 'unmapped'])
+    check(
+      'a mapped metric is read through the stored credential',
+      read?.ok === true && read.reading.value >= 0,
+      read && !read.ok ? read.reason : 'no result',
+    )
+    check('an unmapped metric is absent', (await readMetrics(userId, projectId, ['unmapped'])).length === 0)
+    check('another user reads nothing', (await readMetrics('someone-else', projectId, [metric])).length === 0)
+
+    await deleteSource('someone-else', source.id)
+    check('another user cannot delete the source', (await listSources(userId, projectId)).length === 1)
+    await deleteSource(userId, source.id)
+    check(
+      'deleting a source removes its mappings',
+      (await listSources(userId, projectId)).length === 0 &&
+        (await listMappings(userId, projectId)).length === 0,
+    )
+  } finally {
+    await deleteProjectMeasurement(userId, projectId)
+  }
 }
 
 console.log(`${pass} passed, ${fail} failed`)

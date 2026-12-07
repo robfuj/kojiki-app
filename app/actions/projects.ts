@@ -10,6 +10,7 @@ import {
   projectBots,
   projects,
 } from '@/lib/db/schema'
+import { deleteProjectMeasurement } from '@/lib/measurement-store'
 import { and, desc, eq } from 'drizzle-orm'
 import { revalidatePath } from 'next/cache'
 
@@ -90,6 +91,7 @@ export async function deleteProject(projectId: string): Promise<void> {
   await db
     .delete(projectBots)
     .where(and(eq(projectBots.projectId, projectId), eq(projectBots.userId, userId)))
+  await deleteProjectMeasurement(userId, projectId)
   await db
     .delete(projects)
     .where(and(eq(projects.id, projectId), eq(projects.userId, userId)))

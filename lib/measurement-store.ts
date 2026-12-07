@@ -148,6 +148,44 @@ export async function saveMapping(input: {
     })
 }
 
+export interface MappingView {
+  id: string
+  sourceId: string
+  metric: string
+  query: unknown
+  windowDays: number | null
+}
+
+export async function listMappings(userId: string, projectId: string): Promise<MappingView[]> {
+  return db
+    .select({
+      id: measurementMappings.id,
+      sourceId: measurementMappings.sourceId,
+      metric: measurementMappings.metric,
+      query: measurementMappings.query,
+      windowDays: measurementMappings.windowDays,
+    })
+    .from(measurementMappings)
+    .where(and(eq(measurementMappings.userId, userId), eq(measurementMappings.projectId, projectId)))
+    .orderBy(asc(measurementMappings.metric))
+}
+
+export async function deleteMapping(userId: string, mappingId: string): Promise<void> {
+  await db
+    .delete(measurementMappings)
+    .where(and(eq(measurementMappings.userId, userId), eq(measurementMappings.id, mappingId)))
+}
+
+/** Removes every source and mapping of a project, credentials included. */
+export async function deleteProjectMeasurement(userId: string, projectId: string): Promise<void> {
+  await db
+    .delete(measurementMappings)
+    .where(and(eq(measurementMappings.userId, userId), eq(measurementMappings.projectId, projectId)))
+  await db
+    .delete(measurementSources)
+    .where(and(eq(measurementSources.userId, userId), eq(measurementSources.projectId, projectId)))
+}
+
 /**
  * Reads each of the named metrics that has a mapping in the project. A metric
  * with no mapping is absent from the result. A read that fails comes back as a

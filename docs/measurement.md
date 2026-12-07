@@ -42,6 +42,9 @@ OBSERVED because the system read it, not because a sub-agent said so.
 - `lib/measurement-store.ts` — `saveSource`, `listSources`, `deleteSource`,
   `saveMapping`, `readMetrics`. Every query is scoped by `userId`. The caller
   checks that the project belongs to the user.
+- `app/actions/measurement.ts` — the server actions. Each checks that the
+  project belongs to the signed-in user, and returns `{ ok: false, error }` for
+  a refusal that is safe to show.
 - `lib/db/schema.ts` — `measurementSources`, `measurementMappings`.
 - `scripts/migrate-measurement.mjs` — creates both tables. Idempotent.
 - `verify-measurement.mts` — the checks.
@@ -50,15 +53,16 @@ OBSERVED because the system read it, not because a sub-agent said so.
 
 - [x] Rules, adapters and store
 - [x] Checks pass, including live reads
-- [ ] Run `pnpm db:migrate-measurement`. Not run yet: the two tables do not
-      exist in the database, so the store functions have not been exercised.
-- [ ] Server actions for sources and mappings, with a project ownership check
+- [x] `pnpm db:migrate-measurement` run; the store is checked against the database
+- [x] Server actions for sources and mappings, with a project ownership check
+- [x] `deleteProject` deletes the project's sources and mappings
 - [ ] `checkTask`: read the mapped metrics, use the readings as the actuals for
       those metrics, and append their evidence and claims before
       `recordTaskCheck`. Decide what happens to an agent's own claim about a
       metric the system has read.
-- [ ] `deleteProject`: delete the project's sources and mappings. Sources hold
-      credentials, so this goes in with the server actions.
+- [ ] Before readings are recorded as evidence: a key written into an HTTP path
+      (`?api_key=...`) appears in `Reading.query`. Evidence reaches the Sentinel
+      ledger, which is never deleted, so strip or refuse it first.
 - [ ] Settings UI to add a source, test it and map a metric
 - [ ] Show on the task which actuals were read by the system
 
@@ -71,6 +75,8 @@ NODE_PATH="$PWD/node_modules/next/dist/compiled" npx tsx --conditions=react-serv
   --env-file=/vercel/share/.env.project verify-measurement.mts
 ```
 
-`verify-measurement.mts` writes nothing and seals no Sentinel entry. With
+`verify-measurement.mts` seals no Sentinel entry and writes nothing by default.
+With `VERIFY_STORE=1` it saves one source and one mapping under a throwaway
+project id, reads through them, and deletes them. With
 `VERIFY_LIVE=1` it also reads a public npm download count and runs SELECTs
 against `DATABASE_URL` inside a read-only transaction.
