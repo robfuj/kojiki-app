@@ -2,6 +2,8 @@ import { verifyClaim } from '@/lib/claim-verification'
 import { deriveCloseStatus } from '@/lib/contract'
 import {
   MeasurementError,
+  boundedSql,
+  checkPath,
   checkSecret,
   checkSql,
   checkUrl,
@@ -12,6 +14,7 @@ import {
   isBlockedAddress,
   measurementWindow,
   parseQuery,
+  parseSourceConfig,
   readingClaim,
   readingEvidence,
   scrub,
@@ -59,6 +62,7 @@ console.log('addresses')
 for (const address of [
   '127.0.0.1', '10.1.2.3', '172.16.0.1', '192.168.1.1', '169.254.169.254', '100.64.0.1',
   '0.0.0.0', '::1', 'fd00::1', 'fe80::1', '::ffff:127.0.0.1', '::ffff:7f00:1', 'not-an-address',
+  '::7f00:1', '2002:7f00:1::',
 ]) {
   check(`${address} is blocked`, isBlockedAddress(address))
 }
@@ -82,6 +86,30 @@ check(
 refuses('a path cannot name another host', () => httpRequestUrl('https://api.example.com', '@evil.example', null), 'start with')
 refuses('a path with a window needs one', () => httpRequestUrl('https://api.example.com', '/x?since={from}', null), 'window')
 refuses('a private base URL is refused at read time', () => httpRequestUrl('https://10.0.0.1', '/x', null))
+
+console.log('credentials stay out of URLs')
+const api = 'https://api.example.com'
+refuses('a base URL with a query string is refused', () => parseSourceConfig('HTTP', { baseUrl: `${api}/v1?api_key=abc` }), 'query string')
+for (const path of ['/count?api_key=abc', '?accessToken=abc', '/x?since={from}&X-Signature=abc', '/x?apikey=abc']) {
+  check(`the path ${path} is refused`, checkPath(path) !== null)
+}
+for (const path of ['', '/monkey', '/count?since={from}&author=ann&keyword=x']) {
+  check(`the path "${path}" is allowed`, checkPath(path) === null)
+}
+refuses('a mapping whose path holds a key is refused', () => parseQuery('HTTP', { path: '/x?token=abc', valuePath: 'n' }), 'credential')
+refuses('a path that holds a key is refused at read time', () => httpRequestUrl(api, '/x?token=abc', null), 'credential')
+refuses('a header source names its header', () => parseSourceConfig('HTTP', { baseUrl: api, auth: 'HEADER' }), 'header')
+refuses('a query source names its parameter', () => parseSourceConfig('HTTP', { baseUrl: api, auth: 'QUERY', credentialName: 'a b' }), 'query parameter')
+refuses('a reserved header cannot carry a credential', () => parseSourceConfig('HTTP', { baseUrl: api, auth: 'HEADER', credentialName: 'Host' }), 'Host')
+check(
+  'a header source keeps the name of its header',
+  JSON.stringify(parseSourceConfig('HTTP', { baseUrl: api, auth: 'HEADER', credentialName: ' X-Api-Key ' })) ===
+    JSON.stringify({ baseUrl: api, auth: 'HEADER', credentialName: 'X-Api-Key' }),
+)
+check(
+  'a bearer source drops a credential name',
+  !('credentialName' in parseSourceConfig('HTTP', { baseUrl: api, auth: 'BEARER', credentialName: 'x' })),
+)
 check(
   'the window is written into a POST body',
   httpRequestBody({ method: 'POST', path: '', body: '{"since":"{from}"}', valuePath: 'n' }, week) ===
@@ -112,6 +140,10 @@ check(
     }),
 )
 refuses('a query with a parameter needs a window', () => sqlStatement('select $1', null), 'window')
+check(
+  'a query is wrapped so that at most two rows come back',
+  boundedSql('select 1 -- note') === 'select * from (\nselect 1 -- note\n) as measured limit 2',
+)
 
 console.log('windows and secrets')
 check('no window is no window', measurementWindow(null, now) === null)
@@ -199,6 +231,22 @@ if (process.env.VERIFY_LIVE !== '1') {
   })
   check('a number is read from a public JSON URL', downloads.ok && downloads.value > 0, downloads.ok ? '' : downloads.reason)
 
+  // npm ignores both. This shows the request still works and the record omits the credential.
+  for (const [auth, credentialName] of [['HEADER', 'X-Verify-Key'], ['QUERY', 'verify_key']]) {
+    const keyed = await readSource({
+      kind: 'HTTP',
+      config: { baseUrl: 'https://api.npmjs.org', auth, credentialName },
+      secret: 'verify-credential',
+      query: { path: '/downloads/point/last-week/react', valuePath: 'downloads' },
+      window: null,
+    })
+    check(
+      `a ${auth} credential is sent and left out of the record`,
+      keyed.ok && keyed.value > 0 && !keyed.query.includes('verify'),
+      keyed.ok ? keyed.query : keyed.reason,
+    )
+  }
+
   const database = process.env.DATABASE_URL ?? null
   const readDb = (sql: string, window = week) =>
     readSource({ kind: 'POSTGRES', config: {}, secret: database, query: { sql }, window })
@@ -210,7 +258,16 @@ if (process.env.VERIFY_LIVE !== '1') {
   const days = await readDb('select extract(epoch from ($2::timestamptz - $1::timestamptz)) / 86400')
   check('the window reaches the query as $1 and $2', days.ok && days.value === 7, days.ok ? String(days.value) : days.reason)
   const rows = await readDb('select 1 union all select 2')
-  check('a query returning two rows is refused', !rows.ok && rows.reason.includes('2 rows'), rows.ok ? '' : rows.reason)
+  check('a query returning two rows is refused', !rows.ok && rows.reason.includes('more than one row'), rows.ok ? '' : rows.reason)
+  const many = await readDb('select generate_series(1, 200000)')
+  check('a query returning many rows is refused', !many.ok && many.reason.includes('more than one row'), many.ok ? '' : many.reason)
+  const none = await readDb('select 1 where false')
+  check('a query returning no rows is refused', !none.ok && none.reason.includes('no rows'), none.ok ? '' : none.reason)
+  const comment = await readDb('select count(*) from projects -- trailing comment')
+  check('a query ending in a comment is read', comment.ok, comment.ok ? '' : comment.reason)
+  // `where false` deletes nothing even if every guard were to fail.
+  const writing = await readDb('with d as (delete from measurement_mappings where false returning 1) select count(*) from d')
+  check('a write inside a WITH is refused by the database', !writing.ok, writing.ok ? String(writing.value) : writing.reason)
   const text = await readDb("select 'abc'")
   check('a value that is not a number is refused', !text.ok && text.reason.includes('not a number'), text.ok ? '' : text.reason)
 }

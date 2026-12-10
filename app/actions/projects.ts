@@ -67,6 +67,9 @@ export async function deleteProject(projectId: string): Promise<void> {
     eq(chatSessions.userId, userId),
   )
 
+  // First, so that a failure here leaves the project whole.
+  await deleteProjectMeasurement(userId, projectId)
+
   const sessions = await db.select({ id: chatSessions.id }).from(chatSessions).where(scope)
   const sessionIds = sessions.map((s) => s.id)
 
@@ -91,7 +94,6 @@ export async function deleteProject(projectId: string): Promise<void> {
   await db
     .delete(projectBots)
     .where(and(eq(projectBots.projectId, projectId), eq(projectBots.userId, userId)))
-  await deleteProjectMeasurement(userId, projectId)
   await db
     .delete(projects)
     .where(and(eq(projects.id, projectId), eq(projects.userId, userId)))

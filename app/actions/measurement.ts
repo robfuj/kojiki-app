@@ -22,7 +22,7 @@ import { requireUserId } from '@/lib/session'
 export type MeasurementResult<T> = { ok: true; value: T } | { ok: false; error: string }
 
 const idSchema = z.string().min(1).max(100)
-const metricSchema = z.string().min(1).max(200)
+const metricSchema = z.string().trim().min(1).max(120)
 
 const sourceSchema = z.object({
   projectId: idSchema,

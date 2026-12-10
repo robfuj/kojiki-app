@@ -5,6 +5,7 @@ import type { LookupFunction } from 'node:net'
 import { Client, type QueryArrayConfig } from 'pg'
 import {
   MeasurementError,
+  boundedSql,
   READ_TIMEOUT_MS,
   RESPONSE_BYTES_MAX,
   checkUrl,
@@ -54,6 +55,13 @@ const guardedLookup: LookupFunction = (hostname, options, callback) => {
   )
 }
 
+function credentialName(config: HttpConfig): string {
+  if (!config.credentialName) {
+    throw new MeasurementError('This source does not name where its credential is sent.')
+  }
+  return config.credentialName
+}
+
 function httpHeaders(config: HttpConfig, secret: string | null, hasBody: boolean) {
   const headers: Record<string, string> = {
     accept: 'application/json',
@@ -62,6 +70,11 @@ function httpHeaders(config: HttpConfig, secret: string | null, hasBody: boolean
   if (hasBody) headers['content-type'] = 'application/json'
   if (config.auth === 'NONE') return headers
   if (!secret) throw new MeasurementError('No credential is stored for this source.')
+  if (config.auth === 'QUERY') return headers
+  if (config.auth === 'HEADER') {
+    headers[credentialName(config).toLowerCase()] = secret
+    return headers
+  }
   headers.authorization =
     config.auth === 'BEARER'
       ? `Bearer ${secret}`
@@ -125,11 +138,15 @@ const httpAdapter: MeasurementAdapter = {
     const query = httpQuerySchema.parse(rawQuery)
     const url = httpRequestUrl(config.baseUrl, query.path, window)
     const body = httpRequestBody(query, window)
-    const data = await requestJson(url, query.method, httpHeaders(config, secret, body !== null), body)
-    return {
-      value: extractNumber(data, query.valuePath),
-      query: `${query.method} ${url.origin}${url.pathname}${url.search}, value at ${query.valuePath}`,
+    const headers = httpHeaders(config, secret, body !== null)
+    // Described before the credential is added, so the record never holds it.
+    const asked = `${query.method} ${url.origin}${url.pathname}${url.search}, value at ${query.valuePath}`
+    if (config.auth === 'QUERY' && secret) {
+      const pair = `${encodeURIComponent(credentialName(config))}=${encodeURIComponent(secret)}`
+      url.search = url.search ? `${url.search}&${pair}` : `?${pair}`
     }
+    const data = await requestJson(url, query.method, headers, body)
+    return { value: extractNumber(data, query.valuePath), query: asked }
   },
 }
 
@@ -171,7 +188,7 @@ const postgresAdapter: MeasurementAdapter = {
       // The extended protocol accepts one statement only. pg reads `queryMode`,
       // but its published types do not list it.
       const config: QueryArrayConfig<string[]> & { queryMode: 'extended' } = {
-        text: statement.text,
+        text: boundedSql(statement.text),
         values: statement.values,
         rowMode: 'array',
         queryMode: 'extended',
@@ -179,9 +196,8 @@ const postgresAdapter: MeasurementAdapter = {
       const result = await client.query(config)
       await client.query('ROLLBACK')
       if (result.rows.length !== 1) {
-        throw new MeasurementError(
-          `The query returned ${result.rows.length} rows. It must return exactly one.`,
-        )
+        const found = result.rows.length === 0 ? 'no rows' : 'more than one row'
+        throw new MeasurementError(`The query returned ${found}. It must return exactly one.`)
       }
       return { value: toNumber(result.rows[0][0]), query: statement.text }
     } finally {

@@ -18,16 +18,27 @@ OBSERVED because the system read it, not because a sub-agent said so.
   `lib/secrets.ts` and decrypted only inside `readMetrics`. `SourceView` is the
   only shape that leaves the server and has no credential in it, only a hint
   (last four characters, or the host of a connection string).
+- **A credential never sits in a URL.** A base URL has no query string, and a
+  path is refused when a parameter name looks like a credential (`api_key`,
+  `token`, `signature` and the like). A path is stored unsealed and repeated in
+  the record of every reading, which reaches the Sentinel ledger. An API that
+  wants its key in a custom header or a query parameter uses the `HEADER` or
+  `QUERY` auth with `credentialName`; the key is added at request time and left
+  out of the record.
 - **A source cannot reach a private address.** Only https. Loopback, private,
   link-local and reserved addresses are refused, both as written and as
   resolved. The HTTP adapter checks the address at connection time; the Postgres
   adapter resolves the host, checks it, and connects to that address. Redirects
   are not followed. A path stays on the origin of the source, because the
   credential is sent with it.
-- **A Postgres source cannot write.** Three guards: the text must be one SELECT
+- **A Postgres source is guarded against writes.** The text must be one SELECT
   or WITH with no inner semicolon; it runs through the extended protocol, which
-  accepts one statement; and it runs inside `BEGIN READ ONLY`, then rolls back.
-  Give the source a read-only database role as well.
+  accepts one statement; it runs inside `BEGIN READ ONLY`, then rolls back; and
+  it runs as a subquery (`boundedSql`), where Postgres refuses a WITH that
+  writes. None of this stops a SELECT from calling a function with side effects,
+  such as `pg_terminate_backend`, so give the source a read-only database role.
+- **Reads are bounded.** The subquery has `limit 2`, so a query that returns a
+  million rows sends two. `readMetrics` reads three metrics at a time.
 - **One mapping per metric in a project.** A mapping names a source, a query and
   an optional window in days. The window reaches an HTTP query as `{from}` and
   `{to}`, and a Postgres query as `$1` and `$2`.
@@ -55,14 +66,22 @@ OBSERVED because the system read it, not because a sub-agent said so.
 - [x] Checks pass, including live reads
 - [x] `pnpm db:migrate-measurement` run; the store is checked against the database
 - [x] Server actions for sources and mappings, with a project ownership check
-- [x] `deleteProject` deletes the project's sources and mappings
+- [x] `deleteProject` deletes the project's sources and mappings, as its first
+      step, so a failure there leaves the project whole
+- [x] Review fixes: credentials kept out of URLs, `HEADER` and `QUERY` auth,
+      bounded Postgres reads, three reads at a time, IPv4 embedded in IPv6
+- [ ] Rate limit `testMetric` before the settings UI exposes it. It makes the
+      server send a request to any public host, as often as it is called.
+- [ ] Smaller review findings, not yet fixed: a `;` or `$1` inside a string
+      literal is refused; a query using only `$2` gets two parameters; a
+      Postgres read can take about 40 seconds (four steps of 10); `sslmode` is
+      ignored and a verified certificate is always required; a connection string
+      is checked only by its prefix when saved; the remove actions return ok for
+      an id that does not exist.
 - [ ] `checkTask`: read the mapped metrics, use the readings as the actuals for
       those metrics, and append their evidence and claims before
       `recordTaskCheck`. Decide what happens to an agent's own claim about a
       metric the system has read.
-- [ ] Before readings are recorded as evidence: a key written into an HTTP path
-      (`?api_key=...`) appears in `Reading.query`. Evidence reaches the Sentinel
-      ledger, which is never deleted, so strip or refuse it first.
 - [ ] Settings UI to add a source, test it and map a metric
 - [ ] Show on the task which actuals were read by the system
 

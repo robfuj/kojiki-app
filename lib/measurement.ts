@@ -23,11 +23,13 @@ const NEEDS_WINDOW = 'so the mapping needs a window in days.'
 /** A failure whose message is safe to show the owner: it never holds a secret. */
 export class MeasurementError extends Error {}
 
-export const HTTP_AUTHS = ['NONE', 'BEARER', 'BASIC'] as const
+export const HTTP_AUTHS = ['NONE', 'BEARER', 'BASIC', 'HEADER', 'QUERY'] as const
 
 export const httpConfigSchema = z.object({
   baseUrl: z.string().min(1).max(500),
   auth: z.enum(HTTP_AUTHS).default('NONE'),
+  /** The header (`HEADER`) or query parameter (`QUERY`) the credential is sent in. */
+  credentialName: z.string().max(64).optional(),
 })
 export type HttpConfig = z.infer<typeof httpConfigSchema>
 
@@ -94,9 +96,9 @@ export function isBlockedAddress(raw: string): boolean {
 
   return (
     address.includes('.') ||
-    address === '::' ||
-    address === '::1' ||
-    address.startsWith('::ffff:') ||
+    // Unspecified, loopback, and every form that embeds an IPv4 address.
+    address.startsWith('::') ||
+    address.startsWith('2002:') ||
     address.startsWith('64:ff9b:') ||
     /^f[cd]/.test(address) ||
     /^fe[89ab]/.test(address) ||
@@ -126,6 +128,28 @@ export function checkUrl(value: string): string | null {
   return null
 }
 
+const CREDENTIAL_PARAM =
+  /(^|[^a-z])(api[_-]?key|key|token|secret|password|passwd|pwd|signature|sig|auth|authorization|credentials?)($|[^a-z])/i
+
+/**
+ * Why a path may not be saved or read, or null when it may. A path is stored
+ * unsealed and repeated in the record of every reading, so it cannot carry a
+ * credential.
+ */
+export function checkPath(path: string): string | null {
+  if (!path) return null
+  if (!/^[/?]/.test(path)) return 'The path must start with / or ?.'
+  const queryStart = path.indexOf('?')
+  if (queryStart === -1) return null
+  const query = path.slice(queryStart + 1).split('#')[0]
+  for (const [name] of new URLSearchParams(query)) {
+    if (CREDENTIAL_PARAM.test(name.replace(/([a-z])([A-Z])/g, '$1_$2'))) {
+      return `The path has a parameter named "${name}", which looks like a credential. Put it in the credential of the source, where it is stored sealed.`
+    }
+  }
+  return null
+}
+
 function fillWindow(
   text: string,
   window: MeasurementWindow | null,
@@ -145,10 +169,9 @@ export function httpRequestUrl(
   path: string,
   window: MeasurementWindow | null,
 ): URL {
+  const pathProblem = checkPath(path)
+  if (pathProblem) throw new MeasurementError(pathProblem)
   const filled = fillWindow(path, window, encodeURIComponent)
-  if (filled && !/^[/?]/.test(filled)) {
-    throw new MeasurementError('The path must start with / or ?.')
-  }
   const baseProblem = checkUrl(baseUrl)
   if (baseProblem) throw new MeasurementError(baseProblem)
 
@@ -245,13 +268,45 @@ export function sqlStatement(
   return { text, values: window ? [window.from, window.to].slice(0, highest) : [] }
 }
 
+/** Wraps a checked SELECT so that the database returns at most two of its rows. */
+export function boundedSql(text: string): string {
+  return `select * from (\n${text}\n) as measured limit 2`
+}
+
+const CREDENTIAL_NAME = /^[A-Za-z0-9_-]{1,64}$/
+const RESERVED_HEADERS = new Set([
+  'accept',
+  'connection',
+  'content-length',
+  'content-type',
+  'host',
+  'transfer-encoding',
+  'user-agent',
+])
+
 export function parseSourceConfig(kind: SourceKind, value: unknown): HttpConfig | Record<string, never> {
   if (kind === 'POSTGRES') return {}
   const parsed = httpConfigSchema.safeParse(value)
   if (!parsed.success) throw new MeasurementError('The source needs a base URL.')
-  const problem = checkUrl(parsed.data.baseUrl)
+  const { baseUrl, auth } = parsed.data
+  const problem = checkUrl(baseUrl)
   if (problem) throw new MeasurementError(problem)
-  return parsed.data
+  if (/[?#]/.test(baseUrl)) {
+    throw new MeasurementError(
+      'The base URL cannot have a query string. Parameters go in the path of a mapping, and a key goes in the credential.',
+    )
+  }
+  if (auth !== 'HEADER' && auth !== 'QUERY') return { baseUrl, auth }
+
+  const credentialName = parsed.data.credentialName?.trim() ?? ''
+  const place = auth === 'HEADER' ? 'header' : 'query parameter'
+  if (!CREDENTIAL_NAME.test(credentialName)) {
+    throw new MeasurementError(`Name the ${place} the credential is sent in.`)
+  }
+  if (auth === 'HEADER' && RESERVED_HEADERS.has(credentialName.toLowerCase())) {
+    throw new MeasurementError(`The header ${credentialName} cannot carry a credential.`)
+  }
+  return { baseUrl, auth, credentialName }
 }
 
 /** Why a source cannot be saved with this secret, or null when it can. */
@@ -285,9 +340,8 @@ export function parseQuery(kind: SourceKind, value: unknown): HttpQuery | Postgr
   }
   const parsed = httpQuerySchema.safeParse(value)
   if (!parsed.success) throw new MeasurementError('The mapping needs the path to the value.')
-  if (parsed.data.path && !/^[/?]/.test(parsed.data.path)) {
-    throw new MeasurementError('The path must start with / or ?.')
-  }
+  const pathProblem = checkPath(parsed.data.path)
+  if (pathProblem) throw new MeasurementError(pathProblem)
   httpRequestBody(parsed.data, SAMPLE_WINDOW)
   return parsed.data
 }

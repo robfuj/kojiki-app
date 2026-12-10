@@ -186,6 +186,18 @@ export async function deleteProjectMeasurement(userId: string, projectId: string
     .where(and(eq(measurementSources.userId, userId), eq(measurementSources.projectId, projectId)))
 }
 
+const READ_CONCURRENCY = 3
+
+/** Runs `task` over `items` a few at a time, keeping their order. */
+async function inBatches<T, R>(items: T[], task: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = []
+  for (let start = 0; start < items.length; start += READ_CONCURRENCY) {
+    const batch = items.slice(start, start + READ_CONCURRENCY)
+    results.push(...(await Promise.all(batch.map(task))))
+  }
+  return results
+}
+
 /**
  * Reads each of the named metrics that has a mapping in the project. A metric
  * with no mapping is absent from the result. A read that fails comes back as a
@@ -212,8 +224,9 @@ export async function readMetrics(
       ),
     )
 
-  return Promise.all(
-    rows.map(async ({ mapping, source }): Promise<ReadResult> => {
+  return inBatches(
+    rows,
+    async ({ mapping, source }): Promise<ReadResult> => {
       const named = { metric: mapping.metric, sourceName: source.name }
       try {
         const kind = sourceKind(source.kind)
@@ -248,6 +261,6 @@ export async function readMetrics(
               : 'The stored source could not be used.',
         }
       }
-    }),
+    },
   )
 }
