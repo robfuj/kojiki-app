@@ -423,5 +423,109 @@ export function readingClaim(reading: Reading, evidenceRef: number): Claim {
     evidenceRefs: [evidenceRef],
     inputs: reading.query,
     method: 'Read from the source by the system. No agent calculated it.',
+    metric: reading.metric,
+  }
+}
+
+/** What the system read for one check. Kept on the task beside the report. */
+export interface TaskMeasurement {
+  readings: Reading[]
+  failures: ReadFailure[]
+}
+
+const taskMeasurementSchema = z.object({
+  readings: z.array(
+    z.object({
+      metric: z.string(),
+      value: z.number(),
+      sourceId: z.string(),
+      sourceName: z.string(),
+      sourceKind: z.enum(SOURCE_KINDS),
+      query: z.string(),
+      window: z.object({ from: z.string(), to: z.string() }).nullable(),
+      readAt: z.string(),
+    }),
+  ),
+  failures: z.array(z.object({ metric: z.string(), sourceName: z.string(), reason: z.string() })),
+})
+
+export function parseTaskMeasurement(value: unknown): TaskMeasurement | null {
+  const parsed = taskMeasurementSchema.safeParse(value)
+  return parsed.success ? parsed.data : null
+}
+
+function byMetric(a: { metric: string }, b: { metric: string }): number {
+  return a.metric < b.metric ? -1 : a.metric > b.metric ? 1 : 0
+}
+
+/** Readings and failures, each in metric order, so a check lists them the same way every time. */
+export function toTaskMeasurement(results: ReadResult[]): TaskMeasurement {
+  return {
+    readings: results.flatMap((result) => (result.ok ? [result.reading] : [])).sort(byMetric),
+    failures: results
+      .flatMap((result) =>
+        result.ok
+          ? []
+          : [{ metric: result.metric, sourceName: result.sourceName, reason: result.reason }],
+      )
+      .sort(byMetric),
+  }
+}
+
+export interface MeasuredReport {
+  /** The reported actuals, with each metric that was read replaced by its reading. */
+  actuals: Record<string, number>
+  /** The run's evidence, then one item per read: readings first, then failures. */
+  evidence: EvidenceItem[]
+  /** The items the reads added to `evidence`, in the same order. */
+  measuredEvidence: EvidenceItem[]
+  /** The run's claims as written, then one claim per reading. */
+  claims: Claim[]
+  /** Positions in `claims`, counted from 0, of the run's claims a reading replaced, with the reason. */
+  superseded: Record<number, string>
+}
+
+function supersededReason(reading: Reading, reported: unknown): string {
+  const said = typeof reported === 'number' ? ` The run reported ${reported}.` : ''
+  return `The system read ${reading.metric} = ${reading.value} from ${reading.sourceName}, and that is the value that was checked.${said}`
+}
+
+/**
+ * Applies what the system read to what a run reported. Nothing in the report is
+ * edited: a reading replaces the actual that is checked, and the run's claim
+ * for that metric is superseded rather than removed.
+ *
+ * A claim is superseded only when its `metric` field names a metric that was
+ * read. A claim that merely mentions the metric still stands, so a reading
+ * cannot take an unobserved claim out of the close by accident. A failed read
+ * changes no actual and supersedes no claim.
+ */
+export function applyMeasurement(
+  report: { actuals: Record<string, number>; claims: Claim[]; evidence: EvidenceItem[] },
+  measurement: TaskMeasurement,
+): MeasuredReport {
+  const measuredEvidence = [
+    ...measurement.readings.map(readingEvidence),
+    ...measurement.failures.map(failedReadEvidence),
+  ]
+  const actuals = { ...report.actuals }
+  const claims = [...report.claims]
+  const superseded: Record<number, string> = {}
+
+  measurement.readings.forEach((reading, index) => {
+    const reason = supersededReason(reading, report.actuals[reading.metric])
+    report.claims.forEach((claim, position) => {
+      if (claim.metric?.trim() === reading.metric) superseded[position] = reason
+    })
+    actuals[reading.metric] = reading.value
+    claims.push(readingClaim(reading, report.evidence.length + index + 1))
+  })
+
+  return {
+    actuals,
+    evidence: [...report.evidence, ...measuredEvidence],
+    measuredEvidence,
+    claims,
+    superseded,
   }
 }

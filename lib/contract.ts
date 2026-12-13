@@ -102,10 +102,18 @@ export const claimSchema = z.object({
     .string()
     .optional()
     .describe('For COMPLETION: the effect you observed, not the action you took'),
+  metric: z
+    .string()
+    .optional()
+    .describe(
+      'Only on a claim that states the value of a success-criteria metric: the name of that metric, exactly as written in the criteria',
+    ),
 })
 export type Claim = z.infer<typeof claimSchema>
 
-export type VerificationStatus = 'VERIFIED' | 'UNSUPPORTED' | 'NOT_CHECKED'
+// SUPERSEDED: the system read the value itself, so the result no longer rests
+// on this claim. Only the system gives this status, never a report.
+export type VerificationStatus = 'VERIFIED' | 'UNSUPPORTED' | 'NOT_CHECKED' | 'SUPERSEDED'
 
 /** The result of checking one claim against the task's evidence. */
 export interface ClaimVerification {
@@ -156,7 +164,10 @@ export function deriveCloseStatus(input: {
   blockedBy: string | null
   premiseCheck: PremiseCheck | null
   claims: Claim[]
-  /** One per claim, in the same order. An OBSERVED claim counts only when it verified. */
+  /**
+   * One per claim, in the same order. An OBSERVED claim counts only when it
+   * verified. A SUPERSEDED claim is not counted at all.
+   */
   verifications: ClaimVerification[]
   unknowns: string[]
   hasFrame: boolean
@@ -175,18 +186,21 @@ export function deriveCloseStatus(input: {
   }
 
   const gaps: string[] = []
-  const labelledObserved = input.claims.filter((claim) => claim.label === 'OBSERVED').length
-  const observed = input.claims.filter(
-    (claim, index) =>
-      claim.label === 'OBSERVED' && input.verifications[index]?.status === 'VERIFIED',
+  const standing = input.claims
+    .map((claim, index) => ({ claim, verification: input.verifications[index] }))
+    .filter(({ verification }) => verification?.status !== 'SUPERSEDED')
+  const labelledObserved = standing.filter(({ claim }) => claim.label === 'OBSERVED').length
+  const observed = standing.filter(
+    ({ claim, verification }) =>
+      claim.label === 'OBSERVED' && verification?.status === 'VERIFIED',
   ).length
-  const unobserved = input.claims.length - observed
+  const unobserved = standing.length - observed
   const unverified = labelledObserved - observed
-  if (input.claims.length === 0) {
+  if (standing.length === 0) {
     gaps.push('no claim was labelled, so none can be treated as observed')
   } else if (unobserved > 0) {
     gaps.push(
-      `${unobserved} of ${input.claims.length} claims were not observed` +
+      `${unobserved} of ${standing.length} claims were not observed` +
         (unverified > 0 ? ` (${unverified} labelled OBSERVED did not verify)` : ''),
     )
   }
@@ -234,6 +248,7 @@ export function taskContractPrompt(frame: TaskFrame | null): string[] {
       ? '- Run the cheapest test of the premise first and report it in premiseCheck. Report NOT_RUN if you could not run it; never report HELD for a test you did not run.'
       : '',
     '- Give one claim for every metric you report, and one for anything else your summary relies on. Label a claim OBSERVED only if you measured or read it in this task. You have no tools in this run, so a number you worked out rather than measured is an ESTIMATE, and its basis is the inputs and method you used.',
+    '- On the claim that gives the value of a metric, put the name of that metric in the metric field, exactly as it is written in the criteria. Leave metric out of every other claim.',
     '- List in evidence each thing you looked up or were given: the question, what you found, the source and its retrieval state. Use RETRIEVED_AND_READ only for a source given to you in this brief that you read. You cannot search in this run, so anything you would have had to look up is NOT_ATTEMPTED.',
     '- Give each claim its kind and, in evidenceRefs, the positions of the evidence it rests on. A QUANTITY needs inputs and method. A COMPLETION needs observedEffect. An ABSENCE needs a cited search that was attempted. A claim labelled OBSERVED that cites no evidence marked RETRIEVED_AND_READ is recorded as unsupported.',
     '- State in approach how you went about the task, in one or two sentences.',

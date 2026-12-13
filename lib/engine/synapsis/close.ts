@@ -28,6 +28,12 @@ export interface OutcomeInput extends StageContext {
   premiseCheck?: PremiseCheck
   /** Labelled claims the outcome rests on. Absent reads as none observed. */
   claims?: Claim[]
+  /**
+   * Positions in `claims`, counted from 0, of claims whose value the system
+   * read itself, with the reason. They are recorded as superseded and left out
+   * of the close status.
+   */
+  supersededClaims?: Record<number, string>
   unknowns?: string[]
   blockedBy?: string
   outputId: string
@@ -110,7 +116,7 @@ export async function recordOutcome(input: OutcomeInput) {
   }))
 
   const claims = input.claims ?? []
-  const verifications = verifyClaims(claims, evidence)
+  const verifications = verifyClaims(claims, evidence, input.supersededClaims)
 
   const close = deriveCloseStatus({
     verdict: input.outcomeScore === 'met' ? 'PASS' : 'FAIL',

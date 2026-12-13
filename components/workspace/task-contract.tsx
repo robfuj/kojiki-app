@@ -177,6 +177,11 @@ export function TaskCloseSection({
                   {verification?.status === 'UNSUPPORTED' && (
                     <span className="block text-seal">Unsupported: {verification.reason}</span>
                   )}
+                  {verification?.status === 'SUPERSEDED' && (
+                    <span className="block text-muted-foreground">
+                      Superseded: {verification.reason}
+                    </span>
+                  )}
                 </li>
               )
             })}

@@ -138,6 +138,40 @@ export async function frameTask(task: TaskRow): Promise<TaskSynapsisRefs | null>
   return saveRefs(task, { problemId: framed.problemId })
 }
 
+/**
+ * The evidence list a run is recorded with: what it reported or, when it
+ * reported nothing, one item that says so. Claims cite positions in this list.
+ */
+export function runEvidence(title: string, reported: EvidenceItem[] | undefined): EvidenceItem[] {
+  if (reported && reported.length > 0) return reported
+  return [
+    {
+      question: `What evidence was gathered for "${title}"?`,
+      answer: 'None. The run reported no evidence.',
+      source: 'none',
+      retrievalState: 'NOT_ATTEMPTED',
+    },
+  ]
+}
+
+async function recordFinding(
+  context: ReturnType<typeof stageContext>,
+  item: EvidenceItem,
+  confidenceWhenRead: 'high' | 'medium',
+): Promise<string> {
+  const read = item.retrievalState === 'RETRIEVED_AND_READ'
+  const finding = await gatherEvidence({
+    ...context,
+    question: item.question,
+    answer: item.answer,
+    source: item.source,
+    confidence: read ? confidenceWhenRead : 'low',
+    retrievalState: item.retrievalState,
+    coverageLimits: read ? [] : [item.retrievalState],
+  })
+  return finding.findingId
+}
+
 export interface TaskRunReport {
   resultSummary: string
   actuals: Record<string, number>
@@ -161,32 +195,12 @@ export async function recordTaskRun(
   const problemId = framed.problemId
   const context = stageContext(task, problemId, subAgentOf(task))
 
-  const evidence: EvidenceItem[] =
-    report.evidence && report.evidence.length > 0
-      ? report.evidence
-      : [
-          {
-            question: `What evidence was gathered for "${task.title}"?`,
-            answer: 'None. The run reported no evidence.',
-            source: 'none',
-            retrievalState: 'NOT_ATTEMPTED',
-          },
-        ]
+  const evidence = runEvidence(task.title, report.evidence)
 
   // Sequential: each stage is sealed into the ledger, which is a hash chain.
   const findingIds: string[] = []
   for (const item of evidence) {
-    const read = item.retrievalState === 'RETRIEVED_AND_READ'
-    const finding = await gatherEvidence({
-      ...context,
-      question: item.question,
-      answer: item.answer,
-      source: item.source,
-      confidence: read ? 'medium' : 'low',
-      retrievalState: item.retrievalState,
-      coverageLimits: read ? [] : [item.retrievalState],
-    })
-    findingIds.push(finding.findingId)
+    findingIds.push(await recordFinding(context, item, 'medium'))
   }
 
   const confidence = evidence.some((item) => item.retrievalState === 'RETRIEVED_AND_READ')
@@ -239,6 +253,13 @@ export interface TaskCheckInput {
   claims: Claim[]
   unknowns: string[]
   blockedBy: string | null
+  /**
+   * What the system read for this check. Recorded after the run's findings, in
+   * this order, so a claim made from a reading cites the position after them.
+   */
+  measuredEvidence?: EvidenceItem[]
+  /** Positions in `claims`, counted from 0, that a reading replaced, with the reason. */
+  supersededClaims?: Record<number, string>
 }
 
 export interface TaskClose {
@@ -315,13 +336,24 @@ export async function recordTaskCheck(
   const recorded = await readClose(task, refs)
   if (recorded) return recorded
 
+  const measuredIds: string[] = []
+  const measuredContext = stageContext(task, refs.problemId, 'measurement')
+  for (const item of input.measuredEvidence ?? []) {
+    measuredIds.push(await recordFinding(measuredContext, item, 'high'))
+  }
+  // Left as it was when nothing was read: an absent list has its own meaning
+  // to the outcome stage, which an empty one would change.
+  const findingIds =
+    measuredIds.length > 0 ? [...(refs.findingIds ?? []), ...measuredIds] : refs.findingIds
+
   const passed = input.verdict === 'PASS'
   const outcome = await recordOutcome({
     ...stageContext(task, refs.problemId, 'kaizen'),
     outputId: refs.outputId,
-    findingIds: refs.findingIds,
+    findingIds,
     premiseCheck: input.premiseCheck ?? undefined,
     claims: input.claims,
+    supersededClaims: input.supersededClaims,
     unknowns: input.unknowns,
     blockedBy: input.blockedBy ?? undefined,
     actuals: input.actuals,
@@ -334,7 +366,7 @@ export async function recordTaskCheck(
     confidence: 'medium',
   })
 
-  const saved = await saveRefs(task, { ...refs, outcomeId: outcome.outcomeId })
+  const saved = await saveRefs(task, { ...refs, findingIds, outcomeId: outcome.outcomeId })
   return {
     closeStatus: outcome.closeStatus,
     closeReason: outcome.closeReason,
