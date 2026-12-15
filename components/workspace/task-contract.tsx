@@ -165,7 +165,10 @@ export function TaskCloseSection({
               const verification = verifications[index]
               const refs = claim.evidenceRefs ?? []
               return (
-                <li key={claim.statement} className="text-sm leading-relaxed text-foreground">
+                <li
+                  key={`${index}-${claim.statement}`}
+                  className="text-sm leading-relaxed text-foreground"
+                >
                   <span className={cn(CODE, 'mr-2', claim.label !== 'OBSERVED' && 'text-seal')}>
                     {claim.label}
                   </span>
@@ -176,6 +179,11 @@ export function TaskCloseSection({
                   </span>
                   {verification?.status === 'UNSUPPORTED' && (
                     <span className="block text-seal">Unsupported: {verification.reason}</span>
+                  )}
+                  {verification?.status === 'SUPERSEDED' && (
+                    <span className="block text-muted-foreground">
+                      Superseded: {verification.reason}
+                    </span>
                   )}
                 </li>
               )

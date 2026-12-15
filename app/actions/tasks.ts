@@ -22,9 +22,17 @@ import { insightBriefSection, insightReportFields, insightReportPrompt } from '@
 import {
   frameTask,
   learnForTask,
+  parseTaskRefs,
   recordTaskCheck,
   recordTaskRun,
 } from '@/lib/engine/synapsis/task-loop'
+import {
+  applyMeasurement,
+  parseTaskMeasurement,
+  toTaskMeasurement,
+  type TaskMeasurement,
+} from '@/lib/measurement'
+import { readMetrics } from '@/lib/measurement-store'
 import { and, asc, desc, eq } from 'drizzle-orm'
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
@@ -795,8 +803,37 @@ export async function runTask(input: { taskId: string }): Promise<TaskRow> {
   return updated
 }
 
+const NOTHING_READ: TaskMeasurement = { readings: [], failures: [] }
+
 /**
- * Check — compares the reported actuals against the criteria fixed during Plan.
+ * What the system reads for a check: every criteria and guardrail metric the
+ * project has mapped to a source.
+ *
+ * An outcome that is already recorded was scored on the readings saved with
+ * it, so those are used again and nothing is read. A second read could return
+ * another value than the one that was checked.
+ */
+async function measurementForCheck(
+  task: TaskRow,
+  stored: TaskMeasurement | null,
+): Promise<TaskMeasurement> {
+  if (parseTaskRefs(task.synapsisRefs).outcomeId) return stored ?? NOTHING_READ
+
+  const metrics = [
+    ...(task.successCriteria as SuccessCriterion[]),
+    ...(task.guardrails as Guardrail[]),
+  ].map((item) => item.metric)
+  return toTaskMeasurement(
+    await readMetrics(task.userId, task.projectId, [...new Set(metrics)]),
+  )
+}
+
+/**
+ * Check — compares the actuals against the criteria fixed during Plan.
+ *
+ * A metric the project has mapped to a source is read by the system, and that
+ * reading is the actual that is checked. Every other actual is the one the
+ * sub-agent reported.
  *
  * Mechanical, not judgemental: the verdict follows from the comparison and from
  * whether a learning case was produced. A guardrail breach fails outright; a miss
@@ -828,14 +865,40 @@ export async function checkTask(input: {
     evidence?: EvidenceItem[]
     insightVerdicts?: unknown
     insightProposal?: unknown
+    measurement?: unknown
   }
-  const claims = result.claims ?? []
   const unknowns = result.unknowns ?? []
+
+  const { measurement: storedMeasurement, ...reported } = result
+  const measurement = await measurementForCheck(task, parseTaskMeasurement(storedMeasurement))
+  const wasRead = measurement.readings.length + measurement.failures.length > 0
+  const checked = wasRead ? { ...reported, measurement } : reported
+
+  // Saved before anything is recorded, so a check that stops partway and is
+  // run again scores the readings it scored the first time.
+  if (wasRead || storedMeasurement !== undefined) {
+    await db
+      .update(subAgentTasks)
+      .set({ result: checked })
+      .where(and(eq(subAgentTasks.id, task.id), eq(subAgentTasks.userId, userId)))
+  }
+
+  // The report itself is left as the run wrote it. What is checked is the
+  // report with the readings applied.
+  const measured = applyMeasurement(
+    {
+      title: task.title,
+      actuals: result.actuals ?? {},
+      claims: result.claims ?? [],
+      evidence: result.evidence,
+    },
+    measurement,
+  )
 
   const outcome = runCheck({
     criteria: task.successCriteria as SuccessCriterion[],
     guardrails: task.guardrails as Guardrail[],
-    actuals: result.actuals ?? {},
+    actuals: measured.actuals,
     // An explicit learning case wins; otherwise fall back to what the sub-agent
     // itself reported, since it is the one that knows what it learned.
     learningCase: input.learningCase ?? result.learningCase ?? null,
@@ -849,11 +912,13 @@ export async function checkTask(input: {
     breaches: outcome.breaches.map(
       (breach) => `${breach.metric}: ${breach.actual} against a limit of ${breach.limit}`,
     ),
-    actuals: result.actuals ?? {},
+    actuals: measured.actuals,
     premiseCheck: result.premiseCheck ?? null,
-    claims,
+    claims: measured.claims,
     unknowns,
     blockedBy: result.blockedBy ?? null,
+    measuredEvidence: measured.measuredEvidence,
+    supersededClaims: measured.superseded,
   })
 
   // Also before the verdict is persisted, and safe to repeat: a check that
@@ -879,14 +944,15 @@ export async function checkTask(input: {
   // task with no stored frame is outside the engine, so the same rules are
   // applied here to the evidence it reported.
   const claimVerifications =
-    engineClose?.verifications ?? verifyClaims(claims, result.evidence ?? [])
+    engineClose?.verifications ??
+    verifyClaims(measured.claims, measured.evidence, measured.superseded)
   const close = engineClose
     ? { status: engineClose.closeStatus, reason: engineClose.closeReason }
     : deriveCloseStatus({
         verdict: outcome.result,
         blockedBy: result.blockedBy ?? null,
         premiseCheck: result.premiseCheck ?? null,
-        claims,
+        claims: measured.claims,
         verifications: claimVerifications,
         unknowns,
         hasFrame: parseFrame(task.frame) !== null,
@@ -896,7 +962,7 @@ export async function checkTask(input: {
     .set({
       closeStatus: close.status,
       result: {
-        ...result,
+        ...checked,
         closeReason: close.reason,
         claimVerifications,
         insightRecord,

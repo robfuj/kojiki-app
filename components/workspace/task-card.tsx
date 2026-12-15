@@ -22,6 +22,7 @@ import {
   CheckCircle2,
   ChevronDown,
   Coins,
+  Gauge,
   GitBranch,
   Lightbulb,
   MessageSquare,
@@ -36,6 +37,7 @@ import {
   TaskInsightsSection,
 } from '@/components/workspace/task-contract'
 import type { InsightProposal, InsightVerdictReport, TaskInsightRecord } from '@/lib/insights'
+import { applyMeasurement, parseTaskMeasurement } from '@/lib/measurement'
 import {
   parseFrame,
   type Claim,
@@ -124,12 +126,28 @@ export function TaskCard({ task, onChanged, onTalkToSubAgent }: TaskCardProps) {
     insightVerdicts?: InsightVerdictReport[]
     insightProposal?: InsightProposal | null
     insightRecord?: TaskInsightRecord | null
+    measurement?: unknown
   }
   const frame = parseFrame(task.frame)
-  // Check writes the measured values onto the task; before it runs they only exist
-  // in what the sub-agent reported.
-  const actuals =
-    (task.actuals as Record<string, number> | null) ?? result.actuals ?? {}
+  // Present once Check has read the project's mapped metrics. The stored report
+  // stays as the run wrote it, so the readings are applied to it here the same
+  // way Check applied them.
+  const measurement = parseTaskMeasurement(result.measurement)
+  const measured = applyMeasurement(
+    {
+      title: task.title,
+      actuals: result.actuals ?? {},
+      claims: result.claims ?? [],
+      evidence: result.evidence,
+    },
+    measurement,
+  )
+  const readings = measurement?.readings ?? []
+  const readMetricNames = new Set(readings.map((reading) => reading.metric))
+  const readSources = [...new Set(readings.map((reading) => reading.sourceName))]
+  // Check writes the checked values onto the task; before it runs they only
+  // exist in what the sub-agent reported.
+  const actuals = (task.actuals as Record<string, number> | null) ?? measured.actuals
   const breaches = task.guardrailBreaches as GuardrailBreach[]
   const verdict = task.validationResult as ValidationResult | null
   const blocked = task.status === 'blocked'
@@ -303,6 +321,7 @@ export function TaskCard({ task, onChanged, onTalkToSubAgent }: TaskCardProps) {
               <tbody>
                 {criteria.map((criterion) => {
                   const actual = actuals[criterion.metric]
+                  const readBySystem = actual !== undefined && readMetricNames.has(criterion.metric)
                   return (
                     <tr key={criterion.metric} className="border-t border-border">
                       <td className="py-1.5 pr-3 text-foreground">{criterion.metric}</td>
@@ -321,7 +340,14 @@ export function TaskCard({ task, onChanged, onTalkToSubAgent }: TaskCardProps) {
                               : 'text-foreground',
                         )}
                       >
+                        {readBySystem && (
+                          <Gauge
+                            className="mr-1.5 inline size-3.5 align-[-2px] text-muted-foreground"
+                            aria-hidden="true"
+                          />
+                        )}
                         {actual ?? '—'}
+                        {readBySystem && <span className="sr-only"> (read by the system)</span>}
                       </td>
                       <td className="py-1.5 text-right tabular-nums text-muted-foreground">
                         {criterion.weight}
@@ -331,6 +357,16 @@ export function TaskCard({ task, onChanged, onTalkToSubAgent }: TaskCardProps) {
                 })}
               </tbody>
             </table>
+          )}
+
+          {readSources.length > 0 && (
+            <p className="mt-2.5 flex items-start gap-1.5 text-sm leading-relaxed text-muted-foreground">
+              <Gauge className="mt-1 size-3.5 shrink-0" aria-hidden="true" />
+              <span>
+                Read by the system from {readSources.join(', ')}, not reported by{' '}
+                {task.subAgentTitle}.
+              </span>
+            </p>
           )}
 
           {guardrails.length > 0 && (
@@ -394,9 +430,9 @@ export function TaskCard({ task, onChanged, onTalkToSubAgent }: TaskCardProps) {
               status={task.closeStatus}
               reason={result.closeReason ?? null}
               premiseCheck={result.premiseCheck ?? null}
-          claims={result.claims ?? []}
+          claims={measured.claims}
           verifications={result.claimVerifications ?? []}
-          evidence={result.evidence ?? []}
+          evidence={measured.evidence}
           unknowns={result.unknowns ?? []}
             />
 

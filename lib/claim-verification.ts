@@ -66,7 +66,20 @@ export function verifyClaim(claim: Claim, evidence: EvidenceItem[]): ClaimVerifi
   return { status: 'VERIFIED', reason: 'States the basis its label and kind require.' }
 }
 
-/** One verification per claim, in the same order as the claims. */
-export function verifyClaims(claims: Claim[], evidence: EvidenceItem[]): ClaimVerification[] {
-  return claims.map((claim) => verifyClaim(claim, evidence))
+/**
+ * One verification per claim, in the same order as the claims.
+ *
+ * `superseded` holds the positions in `claims`, counted from 0, of claims whose
+ * value the system read itself, each with the reason. The system names them;
+ * nothing in a report can.
+ */
+export function verifyClaims(
+  claims: Claim[],
+  evidence: EvidenceItem[],
+  superseded: Record<number, string> = {},
+): ClaimVerification[] {
+  return claims.map((claim, index) => {
+    const reason = superseded[index]
+    return reason ? { status: 'SUPERSEDED', reason } : verifyClaim(claim, evidence)
+  })
 }

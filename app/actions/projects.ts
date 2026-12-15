@@ -10,6 +10,7 @@ import {
   projectBots,
   projects,
 } from '@/lib/db/schema'
+import { deleteProjectMeasurement } from '@/lib/measurement-store'
 import { and, desc, eq } from 'drizzle-orm'
 import { revalidatePath } from 'next/cache'
 
@@ -65,6 +66,9 @@ export async function deleteProject(projectId: string): Promise<void> {
     eq(chatSessions.projectId, projectId),
     eq(chatSessions.userId, userId),
   )
+
+  // First, so that a failure here leaves the project whole.
+  await deleteProjectMeasurement(userId, projectId)
 
   const sessions = await db.select({ id: chatSessions.id }).from(chatSessions).where(scope)
   const sessionIds = sessions.map((s) => s.id)
