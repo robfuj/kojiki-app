@@ -75,6 +75,22 @@ export const evidenceItemSchema = z.object({
 })
 export type EvidenceItem = z.infer<typeof evidenceItemSchema>
 
+/**
+ * The evidence list a run is recorded with: what it reported or, when it
+ * reported nothing, one item that says so. Claims cite positions in this list.
+ */
+export function runEvidence(title: string, reported: EvidenceItem[] | undefined): EvidenceItem[] {
+  if (reported && reported.length > 0) return reported
+  return [
+    {
+      question: `What evidence was gathered for "${title}"?`,
+      answer: 'None. The run reported no evidence.',
+      source: 'none',
+      retrievalState: 'NOT_ATTEMPTED',
+    },
+  ]
+}
+
 export const CLAIM_KINDS = ['ABSENCE', 'QUANTITY', 'COMPLETION', 'OTHER'] as const
 export type ClaimKind = (typeof CLAIM_KINDS)[number]
 

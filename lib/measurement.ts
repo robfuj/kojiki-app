@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { Claim, EvidenceItem } from '@/lib/contract'
+import { runEvidence, type Claim, type EvidenceItem } from '@/lib/contract'
 
 /**
  * Measurement rules: what a source and a query may look like, and how a value
@@ -475,7 +475,7 @@ export function toTaskMeasurement(results: ReadResult[]): TaskMeasurement {
 export interface MeasuredReport {
   /** The reported actuals, with each metric that was read replaced by its reading. */
   actuals: Record<string, number>
-  /** The run's evidence, then one item per read: readings first, then failures. */
+  /** The run's evidence as it was recorded, then one item per read: readings first, then failures. */
   evidence: EvidenceItem[]
   /** The items the reads added to `evidence`, in the same order. */
   measuredEvidence: EvidenceItem[]
@@ -498,12 +498,31 @@ function supersededReason(reading: Reading, reported: unknown): string {
  * A claim is superseded only when its `metric` field names a metric that was
  * read. A claim that merely mentions the metric still stands, so a reading
  * cannot take an unobserved claim out of the close by accident. A failed read
- * changes no actual and supersedes no claim.
+ * changes no actual and supersedes no claim. With nothing read, the report
+ * comes back as it was stored.
  */
 export function applyMeasurement(
-  report: { actuals: Record<string, number>; claims: Claim[]; evidence: EvidenceItem[] },
-  measurement: TaskMeasurement,
+  report: {
+    title: string
+    actuals: Record<string, number>
+    claims: Claim[]
+    evidence: EvidenceItem[] | undefined
+  },
+  measurement: TaskMeasurement | null,
 ): MeasuredReport {
+  if (!measurement || measurement.readings.length + measurement.failures.length === 0) {
+    return {
+      actuals: report.actuals,
+      evidence: report.evidence ?? [],
+      measuredEvidence: [],
+      claims: report.claims,
+      superseded: {},
+    }
+  }
+
+  // The list the run was recorded with, so a reading's claim cites the same
+  // position here as it does among the recorded findings.
+  const recorded = runEvidence(report.title, report.evidence)
   const measuredEvidence = [
     ...measurement.readings.map(readingEvidence),
     ...measurement.failures.map(failedReadEvidence),
@@ -518,12 +537,12 @@ export function applyMeasurement(
       if (claim.metric?.trim() === reading.metric) superseded[position] = reason
     })
     actuals[reading.metric] = reading.value
-    claims.push(readingClaim(reading, report.evidence.length + index + 1))
+    claims.push(readingClaim(reading, recorded.length + index + 1))
   })
 
   return {
     actuals,
-    evidence: [...report.evidence, ...measuredEvidence],
+    evidence: [...recorded, ...measuredEvidence],
     measuredEvidence,
     claims,
     superseded,

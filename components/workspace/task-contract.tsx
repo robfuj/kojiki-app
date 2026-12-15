@@ -165,7 +165,10 @@ export function TaskCloseSection({
               const verification = verifications[index]
               const refs = claim.evidenceRefs ?? []
               return (
-                <li key={claim.statement} className="text-sm leading-relaxed text-foreground">
+                <li
+                  key={`${index}-${claim.statement}`}
+                  className="text-sm leading-relaxed text-foreground"
+                >
                   <span className={cn(CODE, 'mr-2', claim.label !== 'OBSERVED' && 'text-seal')}>
                     {claim.label}
                   </span>

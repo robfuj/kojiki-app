@@ -4,6 +4,7 @@ import { subAgentTasks, synapsisOutcomes } from '@/lib/db/schema'
 import {
   CLOSE_STATUSES,
   parseFrame,
+  runEvidence,
   type Claim,
   type ClaimVerification,
   type CloseStatus,
@@ -136,22 +137,6 @@ export async function frameTask(task: TaskRow): Promise<TaskSynapsisRefs | null>
   })
 
   return saveRefs(task, { problemId: framed.problemId })
-}
-
-/**
- * The evidence list a run is recorded with: what it reported or, when it
- * reported nothing, one item that says so. Claims cite positions in this list.
- */
-export function runEvidence(title: string, reported: EvidenceItem[] | undefined): EvidenceItem[] {
-  if (reported && reported.length > 0) return reported
-  return [
-    {
-      question: `What evidence was gathered for "${title}"?`,
-      answer: 'None. The run reported no evidence.',
-      source: 'none',
-      retrievalState: 'NOT_ATTEMPTED',
-    },
-  ]
 }
 
 async function recordFinding(
@@ -341,10 +326,13 @@ export async function recordTaskCheck(
   for (const item of input.measuredEvidence ?? []) {
     measuredIds.push(await recordFinding(measuredContext, item, 'high'))
   }
-  // Left as it was when nothing was read: an absent list has its own meaning
-  // to the outcome stage, which an empty one would change.
+  // A task with no stored list is scored on every finding its problem has,
+  // which now includes the readings, recorded last. Giving it a list of the
+  // readings alone would drop the run's own findings.
   const findingIds =
-    measuredIds.length > 0 ? [...(refs.findingIds ?? []), ...measuredIds] : refs.findingIds
+    refs.findingIds && measuredIds.length > 0
+      ? [...refs.findingIds, ...measuredIds]
+      : refs.findingIds
 
   const passed = input.verdict === 'PASS'
   const outcome = await recordOutcome({
